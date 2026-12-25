@@ -181,3 +181,16 @@ overview-sidebar/
 - 底部实时状态固定，滚动列表时始终可见。
 - 会话文件变更统计横排，折叠/隐藏时停止动画和非必要 DOM 渲染。
 - 主会话单独运行触发自动展开；空闲时降低轮询频率。
+
+### 0.4.2
+- Follow-up: native session/shortcut compatibility and document-first reading behavior (see manifest changelog).
+
+### 0.4.3
+- Smooth reversible 180–220ms open/close (opacity + transform, reduced-motion supported).
+- Idle collapse; new native file-diff changes trigger overview without treating historical diffs as active.
+- Removed duplicated approvals UI and its IPC requests. Native approval remains unchanged.
+
+### 0.4.4
+- Track the native WorkPanel width animation on every layout frame with ResizeObserver, eliminating delayed position jumps.
+- Keep Files; remove the duplicated Docs shortcut (actual document rows still forward to preview).
+- Add Git Lens native work-panel entry, reusing an existing tab.

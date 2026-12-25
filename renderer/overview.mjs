@@ -45,6 +45,8 @@ const ICON = {
     '<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 2h5l3 3v9H4z"/><path d="M9 2v3h3"/></svg>',
   terminal:
     '<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="3" width="12" height="10" rx="2"/><path d="M5 6.5l2 1.5-2 1.5M8.5 10h2.5"/></svg>',
+  git:
+    '<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="4" cy="3" r="1.8"/><circle cx="4" cy="13" r="1.8"/><circle cx="12" cy="5" r="1.8"/><path d="M4 4.8v6.4M11.8 6.8C11.8 10 8 10 4 10"/></svg>',
   browser:
     '<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="8" r="5.6"/><path d="M2.6 8h10.8M8 2.4c1.7 1.7 1.7 9.5 0 11.2M8 2.4c-1.7 1.7-1.7 9.5 0 11.2"/></svg>',
   plugins:
@@ -72,6 +74,7 @@ const STRINGS = {
     review: "审查",
     docs: "文档",
     files: "文件",
+    git: "Git",
     terminal: "终端",
     browser: "浏览器",
     plugins: "插件",
@@ -122,6 +125,7 @@ const STRINGS = {
     review: "Review",
     docs: "Docs",
     files: "Files",
+    git: "Git",
     terminal: "Terminal",
     browser: "Browser",
     plugins: "Plugins",
@@ -178,6 +182,10 @@ const CSS = `
 .ovs-entry-badge[hidden]{display:none}
 .ovs-entry-dot{width:6px;height:6px;border-radius:999px;background:currentColor;animation:ovs-pulse 1.4s ease-in-out infinite}
 .ovs-card{position:relative;pointer-events:auto;display:flex;flex-direction:column;min-height:0;max-height:100%;width:100%;box-sizing:border-box;background:var(--ds-bg-elevated-opaque,#1f2022);border:1px solid color-mix(in oklab,var(--ds-text-primary,#fff) 9%,transparent);border-radius:16px;box-shadow:0 12px 32px rgba(0,0,0,.38);overflow:hidden}
+.ovs-card{transform-origin:top right;opacity:0;transform:translateY(-8px) scale(.985);visibility:hidden;pointer-events:none;transition:opacity 180ms cubic-bezier(.2,.75,.25,1),transform 220ms cubic-bezier(.2,.75,.25,1),visibility 0s linear 220ms}
+.ovs-root[data-expanded="true"] .ovs-card{opacity:1;transform:translateY(0) scale(1);visibility:visible;pointer-events:auto;transition-delay:0s}
+.ovs-entry{opacity:1;transform:translateY(0);visibility:visible;transition:opacity 150ms ease,transform 180ms cubic-bezier(.2,.75,.25,1),visibility 0s,background .15s ease,color .15s ease,border-color .15s ease}
+.ovs-root[data-expanded="true"] .ovs-entry{opacity:0;transform:translateY(-4px);visibility:hidden;pointer-events:none;transition-delay:0s,0s,150ms,0s,0s,0s}
 .ovs-head{display:flex;align-items:center;gap:8px;padding:11px 10px 4px 15px;flex:0 0 auto}
 .ovs-title{font-size:13px;font-weight:600;letter-spacing:.2px;color:var(--ds-text-primary,#ececec)}
 .ovs-head-actions{margin-left:auto;display:inline-flex;align-items:center;gap:2px}
@@ -287,8 +295,9 @@ const CSS = `
 @keyframes ovs-pulse{0%,100%{opacity:1}50%{opacity:.4}}
 .session-context-surface{display:none !important}
 .session-context-toggle{display:none !important}
-.composer-dock .composer-stack [data-testid="task-dock"]{display:none !important}
+html[data-ovs-task-dock-ready] .composer-dock .composer-stack [data-testid="task-dock"]{display:none !important}
 @media (prefers-reduced-motion: reduce){
+  .ovs-root .ovs-card,.ovs-root .ovs-entry{transition:none!important;transform:none!important}
   .ovs-entry-dot,.ovs-item[data-state="running"] .ovs-dot,.ovs-dots[data-indeterminate="true"] i{animation:none}
 }
 `;
@@ -301,15 +310,21 @@ let entry = null;
 let refs = {};
 let refreshTimer = null;
 let tickTimer = null;
+let layoutObserver = null;
+let layoutTargets = [];
 let raf = 0;
 let unsubEvents = [];
 let refreshingData = false;
 let lastRefreshAt = 0;
 let hostApi = null;
+let liveRun = null;
 
 let customWidth = null;
 let orb = null;
 let lastLocale = "";
+let fileSessionId = null;
+let fileSignature = null;
+let fileActiveUntil = 0;
 
 const ui = {
   expanded: false,
@@ -317,16 +332,16 @@ const ui = {
   collapseTimer: 0,
 };
 
-const expandedSections = { approvals: true, context: true, subagents: true, todos: true, tasks: true };
+const expandedSections = { context: true, subagents: true, todos: true, tasks: true };
 const historyOpen = { subagents: false, tasks: false };
 
 const data = {
   sessionId: null,
   bridgeOk: false,
+  available: { subagents: false, todos: false, tasks: false },
   subagents: [],
   todos: [],
   tasks: [],
-  approvals: [],
   progress: {
     running: false,
     hasMessages: false,
@@ -380,7 +395,10 @@ function bridgeInvoke(key, payload) {
   const pd = window.piDesktop;
   if (!pd || typeof pd.invoke !== "function") return Promise.reject(new Error("bridge unavailable"));
   const channel = pd.channels?.invoke?.[key] ?? key;
-  return pd.invoke(channel, payload ?? {});
+  return Promise.resolve(pd.invoke(channel, payload ?? {})).then((result) => {
+    if (result?.ok === false) throw new Error(result.error?.message || "PI request failed");
+    return result?.ok === true ? result.data : result;
+  });
 }
 
 function bridgeOn(key, handler) {
@@ -448,45 +466,43 @@ function tsOf(msg) {
   return null;
 }
 
+// The native transcript contains flattened tool messages with toolCallId.
+// Count invocation IDs once, not both request and result.
 function countToolCalls(messages) {
-  let n = 0;
+  const ids = new Set();
+  let anonymous = 0;
   for (const m of messages) {
     if (!m || typeof m !== "object") continue;
     const role = String(m.role ?? m.type ?? "").toLowerCase();
-    if (role === "tool" || role === "toolresult" || role === "tool_result") n++;
-    if (Array.isArray(m.content)) {
-      for (const block of m.content) {
-        const t = String(block?.type ?? "").toLowerCase();
-        if (t === "tool_use" || t === "tool_result" || t === "tool-call" || t === "toolcall") n++;
-      }
+    if (["tool", "toolresult", "tool_result"].includes(role)) {
+      const id = m.toolCallId ?? m.tool_call_id ?? m.id;
+      if (id) ids.add(String(id)); else anonymous++;
+    }
+    for (const block of Array.isArray(m.content) ? m.content : []) {
+      const t = String(block?.type ?? "").toLowerCase();
+      if (!["tool_use", "tool-call", "toolcall", "tool_result"].includes(t)) continue;
+      const id = block.toolCallId ?? block.tool_use_id ?? block.id;
+      if (id) ids.add(String(id)); else if (t !== "tool_result") anonymous++;
     }
   }
-  return n;
+  return ids.size + anonymous;
 }
 
 function currentToolName(messages) {
   for (let i = messages.length - 1; i >= 0; i--) {
     const m = messages[i];
     if (!m || typeof m !== "object") continue;
-    if (Array.isArray(m.content)) {
-      for (let j = m.content.length - 1; j >= 0; j--) {
-        const block = m.content[j];
-        const t = String(block?.type ?? "").toLowerCase();
-        if (t === "tool_use" || t === "tool-call" || t === "toolcall") {
-          const name =
-            (typeof block?.name === "string" && block.name) ||
-            (typeof block?.toolName === "string" && block.toolName) ||
-            "";
-          if (name) return name.slice(0, 80);
-        }
-      }
-    }
-    if (String(m.role ?? "").toLowerCase() === "tool") {
-      const name = m.name ?? m.toolName ?? "";
-      if (typeof name === "string" && name) return name.slice(0, 80);
-    }
+    if (m.role === "tool" && m.toolStatus === "running")
+      return String(m.toolName ?? m.name ?? "").slice(0, 80);
   }
   return "";
+}
+
+function currentTurn(messages) {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    if (messages[i]?.role === "user" && !messages[i].steering) return messages.slice(i);
+  }
+  return messages;
 }
 
 // ── 数据模型派生 ─────────────────────────────────────────────────────────────
@@ -494,9 +510,9 @@ function currentToolName(messages) {
 function activityParts() {
   const runSubs = data.subagents.filter((x) => String(x?.status ?? "") === "running").length;
   const runTasks = data.tasks.filter((x) => String(x?.state ?? "") === "running").length;
-  const approvals = data.approvals.length;
+  const fileChanges = Date.now() < fileActiveUntil ? 1 : 0;
   const mainRunning = data.progress.running && runSubs === 0 && runTasks === 0 ? 1 : 0;
-  return { runSubs, runTasks, approvals, mainRunning, total: runSubs + runTasks + approvals + mainRunning };
+  return { runSubs, runTasks, fileChanges, mainRunning, total: runSubs + runTasks + mainRunning + fileChanges };
 }
 
 function activityCount() {
@@ -556,6 +572,7 @@ function elapsedMs() {
 
 function buildRoot() {
   root = el("div", "ovs-root");
+  root.dataset.expanded = "false";
   card = el("div", "ovs-card");
   card.id = "ovs-card";
   card.setAttribute("role", "complementary");
@@ -589,9 +606,8 @@ function buildRoot() {
   refs.navButtons = {};
   const navDefs = [
     ["review", "review"],
-    ["docs", "book"],
     ["files", "file"],
-    ["terminal", "terminal"],
+    ["git", "git"],
     ["browser", "browser"],
     ["plugins", "plugins"],
   ];
@@ -611,28 +627,7 @@ function buildRoot() {
   }
   body.append(refs.nav);
 
-  // approvals
-  {
-    const sec = el("section", "ovs-sec");
-    sec.dataset.key = "approvals";
-    const hbtn = el("button", "ovs-sec-head");
-    hbtn.type = "button";
-    hbtn.setAttribute("aria-expanded", "false");
-    const icon = el("span", "ovs-sec-icon");
-    icon.innerHTML = ICON.warn;
-    const label = el("span", "ovs-sec-label");
-    const count = el("span", "ovs-count");
-    const ticks = el("span", "ovs-ticks");
-    ticks.setAttribute("aria-hidden", "true");
-    hbtn.append(icon, label, count, ticks);
-    hbtn.addEventListener("click", () => toggleSection("approvals"));
-    const list = el("div", "ovs-sec-body");
-    sec.append(hbtn, list);
-    refs.sections = refs.sections || {};
-    refs.sections.approvals = { sec, hbtn, label, count, list };
-    body.append(sec);
-  }
-
+  refs.sections = {};
   // context section: mirrors host's .session-context-surface content
   {
     const sec = el("section", "ovs-sec ovs-sec-context");
@@ -738,6 +733,9 @@ function buildRoot() {
   entry.addEventListener("click", () => manualOpen());
   refs.entry = { btn: entry, label: eLabel, badge: eBadge, count: eCount };
   root.append(entry);
+  card.inert = true;
+  card.setAttribute("aria-hidden", "true");
+  entry.setAttribute("aria-expanded", "false");
 }
 
 function toggleSection(key) {
@@ -746,7 +744,7 @@ function toggleSection(key) {
 }
 
 function applySectionExpanded() {
-  for (const key of ["approvals", "subagents", "todos", "tasks"]) {
+  for (const key of ["subagents", "todos", "tasks"]) {
     const sec = refs.sections?.[key];
     if (!sec) continue;
     const open = expandedSections[key] !== false;
@@ -769,10 +767,10 @@ function renderStaticLabels() {
   refs.collapseBtn.title = t.collapse;
   refs.resize.setAttribute("aria-label", t.resizeLabel);
   refs.resize.title = t.resizeHint;
-  for (const key of ["review", "docs", "files", "terminal", "browser", "plugins"]) {
+  for (const key of Object.keys(refs.navButtons)) {
     refs.navButtons[key].label.textContent = t[key];
   }
-  for (const key of ["approvals", "subagents", "todos", "tasks"]) {
+  for (const key of ["subagents", "todos", "tasks"]) {
     refs.sections[key].label.textContent = t[key];
   }
   refs.contextHead.label.textContent = t.context;
@@ -788,37 +786,12 @@ function renderSections() {
   const t = s();
   refs.taskOutEl = null;
 
-  // approvals
-  {
-    const sec = refs.sections.approvals;
-    const list = data.approvals;
-    sec.sec.hidden = list.length === 0;
-    sec.count.textContent = String(list.length);
-    sec.list.textContent = "";
-    for (const item of list.slice(0, 30)) {
-      const row = el("div", "ovs-item ovs-approval");
-      row.dataset.kind = String(item.kind ?? "");
-      const dot = el("span", "ovs-dot");
-      const main = el("span", "ovs-item-main");
-      const title = el("span", "ovs-item-text", item.title || t.approvalKinds[item.kind] || t.approvals);
-      title.title = title.textContent;
-      main.append(title);
-      const kind = t.approvalKinds[item.kind] || item.kind || "";
-      const detail = item.detail ? ` · ${item.detail}` : "";
-      const sub = el("span", "ovs-item-sub", `${kind}${detail}`);
-      sub.title = `${kind}${detail}`;
-      main.append(sub);
-      row.append(dot, main, el("span", "ovs-approval-hint", t.approvalHint));
-      sec.list.append(row);
-    }
-  }
-
   // subagents: running/failed shown; completed/cancelled summarized
   {
     const sec = refs.sections.subagents;
     const all = data.subagents;
-    sec.sec.hidden = all.length === 0;
-    sec.count.textContent = String(all.length);
+    sec.sec.hidden = false;
+    sec.count.textContent = data.available.subagents ? String(all.length) : "\u2014";
     sec.list.textContent = "";
     const active = all.filter((sub) => !["completed", "cancelled"].includes(String(sub.status ?? "")));
     const done = all.filter((sub) => ["completed", "cancelled"].includes(String(sub.status ?? "")));
@@ -881,11 +854,11 @@ function renderSections() {
   {
     const sec = refs.sections.todos;
     const list = data.todos;
-    sec.sec.hidden = list.length === 0;
+    sec.sec.hidden = false;
     const done = list.filter((todo) => String(todo?.status ?? "") === "completed").length;
     const cancelled = list.filter((todo) => String(todo?.status ?? "") === "cancelled").length;
     const total = Math.max(0, list.length - cancelled);
-    sec.count.textContent = list.length ? `${Math.min(done, total)}/${total}` : "0";
+    sec.count.textContent = !data.available.todos ? "\u2014" : list.length ? `${Math.min(done, total)}/${total}` : "0";
     if (sec.bar && sec.barFill) {
       sec.bar.hidden = list.length === 0;
       sec.barFill.style.width = total > 0 ? `${Math.round((done / total) * 100)}%` : "0%";
@@ -921,8 +894,8 @@ function renderSections() {
   {
     const sec = refs.sections.tasks;
     const all = data.tasks;
-    sec.sec.hidden = all.length === 0;
-    sec.count.textContent = String(all.length);
+    sec.sec.hidden = false;
+    sec.count.textContent = data.available.tasks ? String(all.length) : "\u2014";
     sec.list.textContent = "";
     const active = all.filter((task) => ["running", "failed"].includes(String(task.state ?? "")));
     const done = all.filter((task) => !["running", "failed"].includes(String(task.state ?? "")));
@@ -1014,6 +987,10 @@ function renderSections() {
       for (const task of done.slice(0, 40)) hist.append(buildRow(task));
       sec.list.append(btn, hist);
     }
+  }
+  for (const key of ["subagents", "todos", "tasks"]) {
+    const section = refs.sections[key];
+    if (!section.list.childElementCount) section.list.append(el("div", "ovs-empty", data.available[key] ? t.empty : (pickLocale() === "zh" ? "\u6570\u636e\u6682\u4e0d\u53ef\u7528" : "Data unavailable")));
   }
 }
 
@@ -1342,7 +1319,7 @@ function renderProgress() {
   if (running && data.progress.currentTool) subParts.push(String(data.progress.currentTool));
   p.sub.textContent = subParts.join(" · ");
   p.sub.title = subParts.join(" · ");
-  p.tools.textContent = t.toolCalls(data.progress.toolCalls);
+  p.tools.textContent = t.toolCalls(data.progress.toolCalls ?? "\u2014");
   p.time.textContent = t.elapsed(fmtElapsed(elapsedMs()));
   p.current.textContent = running && data.progress.currentTool ? String(data.progress.currentTool) : "";
   p.current.title = p.current.textContent;
@@ -1362,8 +1339,7 @@ function renderEntryBadge() {
   if (parts.total > 0) {
     refs.entry.badge.hidden = false;
     refs.entry.count.textContent = String(parts.total);
-    const warnOnly = parts.runSubs + parts.runTasks === 0 && parts.approvals > 0;
-    refs.entry.badge.dataset.tone = warnOnly ? "warn" : "run";
+    refs.entry.badge.dataset.tone = "run";
     refs.entry.badge.title = t.runningCount(parts.total);
   } else {
     refs.entry.badge.hidden = true;
@@ -1533,52 +1509,67 @@ function forwardCloneKeydown(ev) {
 
 // ── 快捷入口 / 文档预览 ─────────────────────────────────────────────────────
 
-function findWorkTab(re) {
-  const tabs = [...document.querySelectorAll(".work-panel-tab-button")];
-  return (
-    tabs.find((btn) => {
-      const label = btn.querySelector(".work-panel-tab-label")?.textContent || btn.textContent || "";
-      return re.test(label) || re.test(btn.title || "");
-    }) || null
-  );
+function findWorkTab(id) {
+  const tabs = [...document.querySelectorAll(".work-panel-tab[data-work-panel-tab-id]")];
+  const tab = tabs.find((item) => item.dataset.workPanelTabId === id ||
+    item.dataset.workPanelTabId?.startsWith(id + ":"));
+  return tab?.querySelector(".work-panel-tab-button") || null;
 }
 
-function openWorkTool(re, fallbackRe) {
-  const existing = findWorkTab(re);
-  if (existing) {
-    existing.click();
-    return;
+// A bounded wait for native React navigation, not a second polling loop.
+async function waitNative(selector, timeoutMs = 2400) {
+  const end = Date.now() + timeoutMs;
+  do {
+    if (disposed) return null;
+    const item = document.querySelector(selector);
+    if (item && !item.disabled) return item;
+    await new Promise((resolve) => setTimeout(resolve, 80));
+  } while (Date.now() < end);
+  return null;
+}
+let navBusy = false;
+async function openWorkTool(id) {
+  const tabId = id === "review" ? id : "plugin:" + id;
+  let existing = findWorkTab(tabId);
+  if (existing) { existing.click(); return; }
+  if (!document.querySelector(".work-panel-new-tab")) {
+    const toggle = document.querySelector("button.app-work-panel-toggle:not([disabled])");
+    if (!toggle) return;
+    toggle.click();
+    if (!await waitNative(".work-panel-new-tab")) return;
+    existing = findWorkTab(tabId);
+    if (existing) { existing.click(); return; }
   }
-  const tryLaunch = (tries = 0) => {
-    const newTab = document.querySelector(".work-panel-new-tab");
-    if (!newTab) {
-      if (tries === 0) {
-        const toggle = [...document.querySelectorAll("button")].find((b) =>
-          /toggle side panel|work panel|工作面板|侧边面板/i.test(
-            `${b.getAttribute("aria-label") || ""} ${b.title || ""}`,
-          ),
-        );
-        if (toggle) {
-          toggle.click();
-          setTimeout(() => tryLaunch(1), 260);
-        }
-      }
-      return;
+  // The native launcher supports review and registered plugin views only.
+  const newTab = document.querySelector(".work-panel-new-tab");
+  if (!newTab) return;
+  const oldTabs = new Set(document.querySelectorAll(".work-panel-tab[data-work-panel-tab-id]"));
+  newTab.click();
+  const row = await waitNative('.work-panel-launcher-row[data-work-panel-launcher-item="' + id + '"]', 700);
+  if (row) { row.click(); return; }
+  // No registered tool: close only the empty tab this action created.
+  for (const tab of document.querySelectorAll(".work-panel-tab[data-work-panel-tab-id]")) {
+    if (!oldTabs.has(tab) && tab.dataset.workPanelTabId?.startsWith("new:")) {
+      tab.querySelector(".work-panel-tab-close")?.click();
     }
-    newTab.click();
-    setTimeout(() => {
-      const rows = [...document.querySelectorAll(".work-panel-launcher-row")];
-      const row =
-        rows.find((r) => re.test(r.textContent || "")) ||
-        (fallbackRe ? rows.find((r) => fallbackRe.test(r.textContent || "")) : null);
-      if (row) {
-        row.click();
-      } else {
-        document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
-      }
-    }, 140);
-  };
-  tryLaunch();
+  }
+}
+
+async function openInstalledPlugins() {
+  let installed = document.querySelector("#plugins-tab-installed");
+  if (installed) { if (installed.getAttribute("aria-selected") !== "true") installed.click(); return; }
+  // Never match our own [data-nav=plugins] button.
+  let nav = document.querySelector('button.sidebar-primary-item[data-nav="plugins"]');
+  if (!nav) {
+    const toggle = document.querySelector('button[data-nav="toggle-sidebar"][aria-expanded="false"]');
+    if (!toggle) return;
+    toggle.click();
+    nav = await waitNative('button.sidebar-primary-item[data-nav="plugins"]');
+  }
+  if (!nav) return;
+  if (nav.getAttribute("aria-current") !== "page") nav.click();
+  installed = await waitNative("#plugins-tab-installed");
+  if (installed && installed.getAttribute("aria-selected") !== "true") installed.click();
 }
 
 /**
@@ -1594,36 +1585,21 @@ function openDocumentPreview(path = "") {
   } catch {
     // ignore
   }
-  if (!ready) {
-    openWorkTool(/文档预览|document preview/i, /文件|files?|file manager/i);
-  }
+  if (!ready) void openWorkTool("pi.file-manager/manager");
 }
 
-function runNavAction(key) {
-  switch (key) {
-    case "docs":
-      openDocumentPreview("");
-      break;
-    case "review":
-      openWorkTool(/审查|review|changes?|更改|diff/i);
-      break;
-    case "files":
-      openWorkTool(/文件|files?|file manager/i);
-      break;
-    case "terminal":
-      openWorkTool(/终端|terminal/i);
-      break;
-    case "browser":
-      openWorkTool(/浏览器|browser/i);
-      break;
-    case "plugins": {
-      const nav = document.querySelector('[data-nav="plugins"]');
-      if (nav) nav.click();
-      break;
+async function runNavAction(key) {
+  if (navBusy) return;
+  navBusy = true;
+  try {
+    switch (key) {
+      case "review": await openWorkTool("review"); break;
+      case "files": await openWorkTool("pi.file-manager/manager"); break;
+      case "git": await openWorkTool("pi.gitlens/git"); break;
+      case "browser": await openWorkTool("pi.browser/browser"); break;
+      case "plugins": await openInstalledPlugins(); break;
     }
-    default:
-      break;
-  }
+  } finally { navBusy = false; }
 }
 
 // ── 自动展开 / 折叠状态机 ───────────────────────────────────────────────────
@@ -1636,12 +1612,42 @@ function clearCollapseTimer() {
 }
 
 function setExpanded(expanded) {
-  ui.expanded = !!expanded;
-  if (card) card.style.display = ui.expanded ? "" : "none";
-  if (entry) entry.style.display = ui.expanded ? "none" : "";
-  entry?.setAttribute("aria-expanded", ui.expanded ? "true" : "false");
-  if (ui.expanded) renderAll();
-  else syncOrbAnimation();
+  if (!root || !card || !entry) return;
+  const next = !!expanded;
+  const focused = document.activeElement;
+  ui.expanded = next;
+  if (next) renderAll();
+  // Resolve the previous computed state before the target changes, even during first paint.
+  void getComputedStyle(card).opacity;
+  root.dataset.expanded = next ? "true" : "false";
+  card.inert = !next;
+  card.setAttribute("aria-hidden", next ? "false" : "true");
+  entry.inert = next;
+  entry.setAttribute("aria-hidden", next ? "true" : "false");
+  entry.setAttribute("aria-expanded", next ? "true" : "false");
+  if (next && focused === entry) refs.collapseBtn?.focus({ preventScroll: true });
+  if (!next && card.contains(focused)) entry.focus({ preventScroll: true });
+  if (!next) syncOrbAnimation();
+}
+
+// Compare only native file-change rows, not the historical presence of a diff.
+// Snapshot a baseline for each session; changing sessions never counts as an edit.
+function sampleFileChanges() {
+  const sid = getActiveSessionId();
+  if (sid !== fileSessionId) {
+    fileSessionId = sid;
+    fileSignature = null;
+    fileActiveUntil = 0;
+  }
+  if (!sid) return;
+  const body = document.querySelector(".session-context-surface .session-context-body");
+  if (!body) return;
+  const changes = [...body.querySelectorAll(".diff-counts")].slice(0, 100).map(count => {
+    const row = count.closest(".session-context-inline-row, li") || count.parentElement;
+    return [row?.getAttribute("title") || row?.textContent?.slice(0, 300), count.textContent].join("|");
+  }).sort().join("\n");
+  if (fileSignature !== null && changes && changes !== fileSignature) fileActiveUntil = Date.now() + 750;
+  fileSignature = changes;
 }
 
 function syncAuto() {
@@ -1696,9 +1702,30 @@ function manualCollapse() {
 
 // ── 定位与宽度 ───────────────────────────────────────────────────────────────
 
+// The host animates flex-basis/width of its work panel for 150–200 ms.
+// ResizeObserver fires after each layout change and before the frame is painted.
+// Keep the floating root aligned with that exact geometry, not with a 1 s timer.
+function observeNativeLayout(surface, composer) {
+  if (!layoutObserver && typeof ResizeObserver === "function") {
+    layoutObserver = new ResizeObserver(() => { if (!disposed) layout(); });
+  }
+  if (!layoutObserver) return;
+  const targets = [surface, composer, document.querySelector(".main-pane")].filter((x, i, a) => x && a.indexOf(x) === i);
+  if (targets.length === layoutTargets.length && targets.every((x,i) => x === layoutTargets[i])) return;
+  layoutObserver.disconnect();
+  layoutTargets = targets;
+  for (const target of targets) layoutObserver.observe(target);
+}
+
+function onNativePanelMotion(event) {
+  if (event.target instanceof Element && event.target.matches(".work-panel,.sidebar")) layout();
+}
+
 function layout() {
   if (!root) return;
   const surface = document.querySelector(".chat-surface");
+  const composer = document.querySelector(".composer-dock");
+  observeNativeLayout(surface, composer);
   if (!surface) {
     root.style.display = "none";
     return;
@@ -1716,7 +1743,6 @@ function layout() {
   const maxAllowed = Math.max(240, Math.min(MAX_WIDTH, Math.round(sRect.width - 24)));
   const desired = customWidth !== null ? customWidth : DEFAULT_WIDTH;
   const width = Math.max(Math.min(MIN_WIDTH, maxAllowed), Math.min(maxAllowed, Math.round(desired)));
-  const composer = document.querySelector(".composer-dock");
   const bottom = composer ? composer.getBoundingClientRect().top : window.innerHeight - 120;
   const maxH = Math.max(160, Math.round(bottom - top - 16));
   const left = Math.round(sRect.right - 12 - width);
@@ -1860,61 +1886,6 @@ function trimTodo(todo) {
   };
 }
 
-function summarizeQuestion(question) {
-  if (!question || typeof question !== "object") return "";
-  const header = typeof question.header === "string" ? question.header : "";
-  const q = typeof question.question === "string" ? question.question : "";
-  return [header, q].filter(Boolean).join(" · ").slice(0, 200);
-}
-
-function buildApprovals(interactive, plans) {
-  const out = [];
-  const seen = new Set();
-  const add = (item) => {
-    const key = `${item.kind}:${item.id}`;
-    if (seen.has(key)) return;
-    seen.add(key);
-    out.push(item);
-  };
-  const permissions = Array.isArray(interactive?.permissions) ? interactive.permissions : [];
-  for (const p of permissions.slice(0, 20)) {
-    if (!p || typeof p !== "object") continue;
-    const id = String(p.requestId ?? p.id ?? p.toolCallId ?? "");
-    const toolName = String(p.toolName ?? p.name ?? p.title ?? "未知工具");
-    const detailParts = [];
-    if (p.toolInput && typeof p.toolInput === "object") {
-      const target = p.toolInput.path ?? p.toolInput.file_path ?? p.toolInput.command ?? p.toolInput.url;
-      if (typeof target === "string" && target.trim()) detailParts.push(target.trim().slice(0, 160));
-    } else if (typeof p.toolInput === "string" && p.toolInput.trim()) {
-      detailParts.push(p.toolInput.trim().slice(0, 160));
-    }
-    if (typeof p.reason === "string" && p.reason.trim()) detailParts.push(p.reason.trim().slice(0, 160));
-    add({ id, kind: "permission", title: toolName.slice(0, 120), detail: detailParts.join(" · ") });
-  }
-  const asks = Array.isArray(interactive?.asks) ? interactive.asks : [];
-  for (const a of asks.slice(0, 20)) {
-    if (!a || typeof a !== "object") continue;
-    const id = String(a.requestId ?? a.id ?? "");
-    const questions = Array.isArray(a.questions) ? a.questions : [];
-    const first = summarizeQuestion(questions[0]) || String(a.title ?? a.question ?? "需要回答");
-    const extra = questions.length > 1 ? ` 等 ${questions.length} 个问题` : "";
-    add({ id, kind: "ask", title: (first + extra).slice(0, 160), detail: "" });
-  }
-  const planList = Array.isArray(plans?.plans) ? plans.plans : Array.isArray(plans) ? plans : [];
-  for (const pl of planList.slice(0, 20)) {
-    if (!pl || typeof pl !== "object") continue;
-    if (pl.status && String(pl.status) !== "pending") continue;
-    const id = String(pl.id ?? pl.proposalId ?? "");
-    add({
-      id,
-      kind: "plan",
-      title: String(pl.title ?? pl.name ?? "计划待审批").slice(0, 140),
-      detail: String(pl.question ?? pl.summary ?? "").slice(0, 160),
-    });
-  }
-  return out;
-}
-
 async function refreshData() {
   if (disposed || document.hidden || refreshingData) return;
   refreshingData = true;
@@ -1924,11 +1895,12 @@ async function refreshData() {
     const pd = window.piDesktop;
     if (!pd || typeof pd.invoke !== "function") {
       data.bridgeOk = false;
+      data.available = { subagents: false, todos: false, tasks: false };
+      document.documentElement.removeAttribute("data-ovs-task-dock-ready");
       data.sessionId = sessionId;
       data.subagents = [];
       data.todos = [];
       data.tasks = [];
-      data.approvals = [];
       data.progress = { running: false, hasMessages: false, toolCalls: 0, firstTs: null, lastTs: null, elapsedMs: null, currentTool: "" };
       renderAll();
       syncAuto();
@@ -1945,24 +1917,15 @@ async function refreshData() {
       ? bridgeInvoke("todosGet", { sessionId }).catch(() => null)
       : Promise.resolve(null);
     const sessPromise = sessionId
-      ? bridgeInvoke("sessionGet", { sessionId, messageLimit: 200 }).catch(() => null)
+      ? bridgeInvoke("sessionGet", { id: sessionId, messageLimit: 200, contentLimit: 1024 }).catch(() => null)
       : Promise.resolve(null);
-    const interPromise = sessionId
-      ? bridgeInvoke("pendingInteractive", { sessionId }).catch(() => null)
-      : Promise.resolve(null);
-    const plansPromise = sessionId
-      ? bridgeInvoke("plansPending", { sessionId }).catch(() => null)
-      : Promise.resolve(null);
-
-    const [tasksRes, subsRes, todosRes, sessRes, interRes, plansRes] = await Promise.all([
+    const [tasksRes, subsRes, todosRes, sessRes] = await Promise.all([
       tasksPromise,
       subsPromise,
       todosPromise,
       sessPromise,
-      interPromise,
-      plansPromise,
     ]);
-    if (disposed) return;
+    if (disposed || getActiveSessionId() !== sessionId) return;
 
     const subagents = sessionId
       ? normalizeSubagents(subsRes).map(trimSubagent).filter(Boolean)
@@ -1977,7 +1940,8 @@ async function refreshData() {
       .filter(Boolean);
 
     const session = sessRes?.session ?? sessRes ?? null;
-    const messages = Array.isArray(session?.messages) ? session.messages : [];
+    const messages = currentTurn(Array.isArray(session?.messages) ? session.messages : []);
+    const seenToolIds = new Set(messages.filter(m => m?.role === "tool").map(m => String(m.toolCallId ?? m.id ?? "")));
     let firstTs = null;
     let lastTs = null;
     for (const m of messages) {
@@ -1987,7 +1951,11 @@ async function refreshData() {
         if (lastTs === null || ts > lastTs) lastTs = ts;
       }
     }
-    const toolCalls = countToolCalls(messages);
+    const live = liveRun?.sessionId === sessionId && (liveRun.startedAt === null || firstTs === null || liveRun.startedAt >= firstTs) ? liveRun : null;
+    const extraTools = live ? [...live.tools.keys()].filter(id => !seenToolIds.has(id)).length : 0;
+    const toolCalls = session ? countToolCalls(messages) + extraTools : live && live.tools.size ? "\u2265" + live.tools.size : null;
+    if (live?.startedAt != null && (firstTs === null || live.startedAt < firstTs)) firstTs = live.startedAt;
+    if (live?.endedAt != null) lastTs = Math.max(lastTs ?? 0, live.endedAt);
 
     const runningSubs = subagents.some((x) => String(x?.status ?? "") === "running");
     const runningTasks = tasks.some((x) => String(x?.state ?? "") === "running");
@@ -2001,12 +1969,14 @@ async function refreshData() {
       runningTasks ||
       domRunning ||
       session?.running === true ||
-      session?.isRunning === true;
+      session?.isRunning === true ||
+      (live?.startedAt != null && live.endedAt === null);
 
+    data.available = { subagents: subsRes !== null, todos: todosRes !== null, tasks: tasksRes !== null };
+    document.documentElement.toggleAttribute("data-ovs-task-dock-ready", !!sessionId && data.available.subagents && data.available.todos && data.available.tasks);
     data.subagents = subagents;
     data.todos = todos;
     data.tasks = tasks;
-    data.approvals = buildApprovals(interRes, plansRes);
     data.progress = {
       running,
       hasMessages: messages.length > 0,
@@ -2014,7 +1984,7 @@ async function refreshData() {
       firstTs,
       lastTs,
       elapsedMs: firstTs === null ? null : (running ? Date.now() : lastTs ?? firstTs) - firstTs,
-      currentTool: running ? currentToolName(messages) : "",
+      currentTool: running ? ([...(live?.tools.values() || [])].reverse().find(t => t.running)?.name || currentToolName(messages.filter(m => !live?.tools.has(String(m.toolCallId ?? m.id ?? ""))))) : "",
     };
 
     const liveIds = new Set(tasks.map((task) => task.id));
@@ -2035,6 +2005,7 @@ async function refreshData() {
     }
 
     renderAll();
+    sampleFileChanges();
     syncAuto();
   } finally {
     refreshingData = false;
@@ -2042,6 +2013,28 @@ async function refreshData() {
 }
 
 // ── 生命周期 ─────────────────────────────────────────────────────────────────
+
+function onAgentMessage(packet) {
+  const sid = getActiveSessionId();
+  if (!sid || packet?.sessionId !== sid) return;
+  const event = packet.event;
+  const ts = tsOf(packet);
+  const kind = event?.type;
+  if (kind === "agent_start") {
+    liveRun = { sessionId: sid, startedAt: ts, endedAt: null, tools: new Map() };
+  } else if (kind === "tool_start" || kind === "tool_end") {
+    if (!liveRun || liveRun.sessionId !== sid || liveRun.endedAt !== null)
+      liveRun = { sessionId: sid, startedAt: null, endedAt: null, tools: new Map() };
+    const id = event.toolCallId;
+    if (id) {
+      const old = liveRun.tools.get(id);
+      liveRun.tools.set(id, { name: String(event.toolName ?? old?.name ?? "").slice(0, 80), running: kind === "tool_start" });
+    }
+  } else if (kind === "agent_end" && liveRun?.sessionId === sid) {
+    liveRun.endedAt = ts ?? Date.now();
+  }
+  if (["agent_start", "agent_end", "turn_start", "turn_end", "tool_start", "tool_end", "message_end"].includes(kind)) void refreshData();
+}
 
 export async function onLoad(api) {
   hostApi = api || null;
@@ -2064,6 +2057,9 @@ export async function onLoad(api) {
   refs.resize.addEventListener("dblclick", onResizeDoubleClick);
   refs.resize.addEventListener("keydown", onResizeKeyDown);
   window.addEventListener("resize", layout);
+  document.addEventListener("animationstart", onNativePanelMotion, true);
+  document.addEventListener("animationend", onNativePanelMotion, true);
+  document.addEventListener("animationcancel", onNativePanelMotion, true);
   document.addEventListener("visibilitychange", onVisibility);
   initOrb(refs.progress.orb);
 
@@ -2072,7 +2068,7 @@ export async function onLoad(api) {
     bridgeOn("subagentsChanged", () => void refreshData()),
     bridgeOn("todosChanged", () => void refreshData()),
     bridgeOn("sessionsChanged", () => void refreshData()),
-    bridgeOn("plansChanged", () => void refreshData()),
+    bridgeOn("agentMessage", onAgentMessage),
   ].filter(Boolean);
 
   renderStaticLabels();
@@ -2089,6 +2085,8 @@ export async function onLoad(api) {
   tickTimer = setInterval(() => {
     if (disposed || document.hidden) return;
     layout();
+    sampleFileChanges();
+    syncAuto();
     if (!ui.expanded) return;
     renderProgress();
     maybeRefreshTaskOutput();
@@ -2106,6 +2104,9 @@ function onVisibility() {
 
 function cleanup() {
   disposed = true;
+  liveRun = null;
+  fileSessionId = null; fileSignature = null; fileActiveUntil = 0;
+  document.documentElement.removeAttribute("data-ovs-task-dock-ready");
   clearCollapseTimer();
   if (refreshTimer) {
     clearInterval(refreshTimer);
@@ -2122,6 +2123,10 @@ function cleanup() {
   destroyOrb();
   hostApi = null;
   window.removeEventListener("resize", layout);
+  document.removeEventListener("animationstart", onNativePanelMotion, true);
+  document.removeEventListener("animationend", onNativePanelMotion, true);
+  document.removeEventListener("animationcancel", onNativePanelMotion, true);
+  layoutObserver?.disconnect(); layoutObserver = null; layoutTargets = [];
   document.removeEventListener("visibilitychange", onVisibility);
   for (const off of unsubEvents) {
     try {
