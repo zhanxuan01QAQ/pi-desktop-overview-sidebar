@@ -1,9 +1,11 @@
 # 会话概览（overview-sidebar）
 
+**0.4.10**：Git 无变更时仅显示 Git 与「无变更」，不显示仓库/插件名称、不显示重复打开按钮；有变更时保留分支和文件摘要及「另有 N 项」。无仓库/未获取状态明确显示。
+
 PI-Desktop 会话右上角的紧凑悬浮概览，默认宽 332px，支持拖动调整宽度、双击恢复默认宽度。
 
 - 插件 ID：`io.github.zhanxuan01qaq.overview-sidebar`
-- 当前版本：0.4.7
+- 当前版本：0.4.10
 - 仓库：https://github.com/zhanxuan01QAQ/pi-desktop-overview-sidebar
 - 仅需 `renderer.extension` 权限；无网络、文件读写或模型请求。
 
@@ -21,7 +23,7 @@ PI-Desktop 会话右上角的紧凑悬浮概览，默认宽 332px，支持拖动
 ## 使用
 
 在 PI-Desktop 插件管理中选择本地安装包：
-`dist/io.github.zhanxuan01qaq.overview-sidebar-0.4.8.piplug`。
+`dist/io.github.zhanxuan01qaq.overview-sidebar-0.4.10.piplug`。
 按需要安装独立文档预览及 Git Lens。审批使用原生会话界面。
 
 ## 验证

@@ -193,6 +193,8 @@ const CSS = `
 .ovs-git-branch{min-width:0;flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:11.5px;color:var(--ds-text-secondary,#b6bac2)}
 .ovs-git-count{white-space:nowrap;flex:0 0 auto;font-size:10.5px;margin:0}
 .ovs-git-sec .ovs-ticks{margin-left:0;width:16px}
+.ovs-git-sec[data-empty="true"] .ovs-ticks{display:none}
+.ovs-git-sec[data-empty="true"] .ovs-sec-head{cursor:default}
 .ovs-git-list{gap:1px}
 .ovs-git-group{font-size:11px;color:var(--ds-text-muted,#8a8f98);padding:3px 6px 1px}
 .ovs-git-file{display:flex;align-items:center;gap:7px;width:100%;border:0;background:transparent;border-radius:5px;padding:3px 6px;text-align:left;color:var(--ds-text-secondary,#b6bac2);font:inherit;font-size:11.5px;cursor:pointer;min-width:0}
@@ -765,6 +767,7 @@ function buildRoot() {
 
 function toggleSection(key) {
   if (!sectionControls[key]) return;
+  if (key === "git" && !(gitSession === getActiveSessionId() && gitResult?.state === "ready" && gitCount(gitResult)>0)) return;
   sectionControls[key].override = !expandedSections[key];
   expandedSections[key] = sectionControls[key].override;
   applySectionExpanded();
@@ -1395,15 +1398,18 @@ function renderGitSection(){
  const zh=pickLocale()==="zh", signature=JSON.stringify([result,zh]);
  if(gitSignature===signature)return;gitSignature=signature;
  sec.list.replaceChildren();sec.branch.textContent="";sec.branch.title="";
- sec.count.textContent="";
+ sec.count.textContent="";sec.count.title="";
+ const count=result?.state==="ready"?gitCount(result):0;
+ const hasChanges=count>0;
+ sec.sec.dataset.empty=String(!hasChanges);
+ sec.hbtn.disabled=!hasChanges;
  function openLink(text){const b=el("button","ovs-summary",text);b.type="button";b.addEventListener("click",()=>void openGitTool());sec.list.append(b);}
  if(result?.state!=="ready"){
-  sec.branch.textContent=result?.state==="unbound"?(zh?"未绑定仓库":"No repository bound"):(zh?"未获取状态":"Status unavailable");
-  openLink(result?.state==="unbound"?(zh?"选择 Git 仓库":"Choose repository"):(zh?"打开 Git 查看":"Open Git"));return;
+  sec.count.textContent=result?.state==="unbound"?(zh?"未选择仓库":"No repository bound"):(zh?"未获取状态":"Status unavailable");
+  return;
  }
- sec.branch.textContent=result.branch||"HEAD";sec.branch.title=(result.repo?result.repo+" / ":"")+sec.branch.textContent;
- const count=gitCount(result);
- if(!count){sec.count.textContent=zh?"无变更":"Clean";openLink(zh?"打开 Git":"Open Git");return;}
+ if(!hasChanges){sec.count.textContent=zh?"无变更":"Clean";return;}
+ sec.branch.textContent=result.branch||"HEAD";sec.branch.title=sec.branch.textContent;
  const groups=[["unstaged",zh?"修改":"Modified"],["staged",zh?"已暂存":"Staged"],["untracked",zh?"未跟踪":"Untracked"],["conflicts",zh?"冲突":"Conflicts"]];
  const groupsCounts=groups.map(([k,name])=>[k,name,Math.max(0,Number(result.groups?.[k]?.count)||0)]);
  sec.count.textContent=groupsCounts.filter(x=>x[2]).map(([k,name,n])=>((zh?{unstaged:"改",staged:"暂",untracked:"新",conflicts:"冲"}:{unstaged:"M",staged:"S",untracked:"??",conflicts:"!"})[k])+n).join(" · ");
@@ -1781,6 +1787,7 @@ function syncSections() {
     const state = sectionControls[key];
     const now = !!active[key];
     if (now !== state.active) { state.active = now; state.override = null; }
+    if (key === "git" && !now) state.override = null;
     expandedSections[key] = state.override ?? now;
   }
   applySectionExpanded();
