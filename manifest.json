@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "io.github.zhanxuan01qaq.overview-sidebar",
   "name": "会话概览侧栏",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "main": "main.js",
   "author": "zhanxuan01QAQ",
   "license": "MIT",
@@ -15,7 +15,7 @@
   "keywords": ["overview", "sidebar", "subagents", "background", "概览", "侧栏", "子智能体", "后台任务"],
   "description": "参考 Codex / agy-powertools 的右侧「概览」侧栏：一张卡片聚合当前会话的快捷入口（审查 / 文件 / 终端 / 浏览器 / 插件）、子智能体、待办、后台任务与任务进度（状态、工具调用次数、用时）。可收起成小圆点；会话上下文卡片展开时自动排在它下方。",
   "safetyNotes": "只读。在渲染层里读取当前会话的 DOM（活动会话 id、工作面板标签、会话上下文卡片位置）并调用 PI-Desktop 自带的本地只读桥接接口（window.piDesktop.invoke：subagentsList / todosGet / backgroundTasksList / sessionGet）来展示概览数据；不联网、不读写文件、不读取供应商密钥，也不修改宿主 React 状态：只注入自己的 DOM 与样式，点击快捷入口时只是模拟点击宿主已有的按钮（工作面板标签 / 启动器 / 侧栏导航）。卸载时移除全部注入内容。",
-  "changelog": "0.1.1 — 补齐 i18n.zh-CN（插件中心上架要求），无功能变化。\n0.1.0 — 首个版本：右侧概览侧栏（快捷入口、子智能体、待办、后台任务、任务进度）。",
+  "changelog": "0.1.2 — 概览侧栏支持拖拽左边缘调整宽度（240–560px，双击恢复自动宽度，宽度记在本地；聚焦把手可用 ←/→ 微调）。\n0.1.1 — 补齐 i18n.zh-CN（插件中心上架要求），无功能变化。\n0.1.0 — 首个版本：右侧概览侧栏（快捷入口、子智能体、待办、后台任务、任务进度）。",
   "permissions": ["renderer.extension"],
   "renderer": "renderer/overview.mjs",
   "i18n": {

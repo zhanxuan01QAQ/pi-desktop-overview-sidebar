@@ -15,6 +15,9 @@
 
 const STYLE_ATTR = "data-ovs-style";
 const STORAGE_KEY = "pi.overviewSidebar.collapsed";
+const WIDTH_KEY = "pi.overviewSidebar.width";
+const MIN_WIDTH = 240;
+const MAX_WIDTH = 560;
 const REFRESH_MS = 2000;
 const TICK_MS = 1000;
 
@@ -48,6 +51,8 @@ const STRINGS = {
     title: "概览",
     collapse: "收起概览",
     restore: "展开概览",
+    resizeLabel: "调整概览侧栏宽度",
+    resizeHint: "拖拽调整宽度，双击恢复自动宽度",
     review: "审查",
     files: "文件",
     terminal: "终端",
@@ -81,6 +86,8 @@ const STRINGS = {
     title: "Overview",
     collapse: "Collapse overview",
     restore: "Expand overview",
+    resizeLabel: "Resize overview sidebar",
+    resizeHint: "Drag to resize; double-click to restore auto width",
     review: "Review",
     files: "Files",
     terminal: "Terminal",
@@ -114,7 +121,7 @@ const STRINGS = {
 
 const CSS = `
 .ovs-root{position:fixed;z-index:8;display:flex;flex-direction:column;pointer-events:none;font-family:inherit;color:var(--ds-text-primary,#ececec)}
-.ovs-card{pointer-events:auto;display:flex;flex-direction:column;min-height:0;max-height:100%;box-sizing:border-box;background:var(--ds-bg-elevated-opaque,#1f2022);border:1px solid color-mix(in oklab,var(--ds-text-primary,#fff) 9%,transparent);border-radius:16px;box-shadow:0 12px 32px rgba(0,0,0,.38);overflow:hidden}
+.ovs-card{position:relative;pointer-events:auto;display:flex;flex-direction:column;min-height:0;max-height:100%;box-sizing:border-box;background:var(--ds-bg-elevated-opaque,#1f2022);border:1px solid color-mix(in oklab,var(--ds-text-primary,#fff) 9%,transparent);border-radius:16px;box-shadow:0 12px 32px rgba(0,0,0,.38);overflow:hidden}
 .ovs-head{display:flex;align-items:center;gap:8px;padding:11px 10px 4px 15px;flex:0 0 auto}
 .ovs-title{font-size:13px;font-weight:600;letter-spacing:.2px;color:var(--ds-text-primary,#ececec)}
 .ovs-head-actions{margin-left:auto;display:inline-flex;align-items:center;gap:2px}
@@ -164,6 +171,11 @@ const CSS = `
 .ovs-restore{pointer-events:auto;display:inline-flex;align-items:center;justify-content:center;width:36px;height:36px;padding:0;border:1px solid color-mix(in oklab,var(--ds-text-primary,#fff) 10%,transparent);border-radius:12px;background:var(--ds-bg-elevated-opaque,#1f2022);color:var(--ds-text-secondary,#9da5b4);cursor:pointer;box-shadow:0 8px 22px rgba(0,0,0,.35)}
 .ovs-restore:hover{color:var(--ds-text-primary,#ececec)}
 .ovs-restore:focus-visible{outline:1px solid var(--ds-focus,#526fff);outline-offset:1px}
+.ovs-resize{position:absolute;left:0;top:0;bottom:0;width:8px;cursor:col-resize;z-index:3;touch-action:none;display:flex;align-items:center;justify-content:center}
+.ovs-resize::after{content:"";width:2px;height:28px;border-radius:2px;background:color-mix(in oklab,var(--ds-text-primary,#fff) 20%,transparent);opacity:0;transition:opacity .15s ease}
+.ovs-card:hover .ovs-resize::after,.ovs-resize:hover::after,.ovs-resize:focus-visible::after{opacity:1}
+.ovs-resize:hover{background:linear-gradient(to right,color-mix(in oklab,var(--ds-text-primary,#fff) 7%,transparent),transparent)}
+.ovs-resize:focus-visible{outline:none}
 `;
 
 let disposed = true;
@@ -181,6 +193,7 @@ let layoutBusy = false;
 
 let collapsed = false;
 let expanded = { subagents: false, todos: false, tasks: false };
+let customWidth = null;
 let data = {
   sessionId: null,
   subagents: [],
@@ -225,6 +238,25 @@ function loadCollapsed() {
 function saveCollapsed(value) {
   try {
     localStorage.setItem(STORAGE_KEY, value ? "1" : "0");
+  } catch {
+    // ignore
+  }
+}
+
+function loadWidth() {
+  try {
+    const raw = localStorage.getItem(WIDTH_KEY);
+    const n = raw === null ? NaN : Number(raw);
+    if (Number.isFinite(n)) return Math.max(MIN_WIDTH, Math.min(MAX_WIDTH, Math.round(n)));
+  } catch {
+    // ignore
+  }
+  return null;
+}
+
+function saveWidth(value) {
+  try {
+    localStorage.setItem(WIDTH_KEY, String(Math.round(value)));
   } catch {
     // ignore
   }
@@ -305,6 +337,13 @@ function buildRoot() {
   card = el("div", "ovs-card");
   card.setAttribute("role", "complementary");
   root.append(card);
+  const grip = el("div", "ovs-resize");
+  grip.setAttribute("role", "separator");
+  grip.setAttribute("aria-orientation", "vertical");
+  grip.tabIndex = 0;
+  card.append(grip);
+  refs.resize = grip;
+
 
   // header
   const head = el("div", "ovs-head");
@@ -420,6 +459,8 @@ function renderStaticLabels() {
   refs.collapseBtn.title = t.collapse;
   refs.restoreBtn.setAttribute("aria-label", t.restore);
   refs.restoreBtn.title = t.restore;
+  refs.resize.setAttribute("aria-label", t.resizeLabel);
+  refs.resize.title = t.resizeHint;
   for (const key of ["review", "files", "terminal", "browser", "plugins"]) {
     refs.navButtons[key].label.textContent = t[key];
   }
@@ -599,11 +640,16 @@ function layout() {
     }
   }
 
-  let width = (sRect.width - chatMax) / 2 - 28;
-  width = Math.max(280, Math.min(410, width));
-  if (ctxRect && ctxRect.width > 0) width = Math.max(240, Math.min(410, ctxRect.width));
-  if (sRect.width - 24 < width) width = Math.max(200, sRect.width - 24);
-  width = Math.round(width);
+  let width;
+  if (customWidth !== null) {
+    width = customWidth;
+  } else {
+    width = (sRect.width - chatMax) / 2 - 28;
+    width = Math.max(280, Math.min(410, width));
+    if (ctxRect && ctxRect.width > 0) width = Math.max(240, Math.min(410, ctxRect.width));
+  }
+  const maxAllowed = Math.max(200, Math.min(MAX_WIDTH, Math.round(sRect.width - 24)));
+  width = Math.max(200, Math.min(maxAllowed, Math.round(width)));
 
   const composer = document.querySelector(".composer-dock");
   const bottom = composer ? composer.getBoundingClientRect().top : window.innerHeight - 120;
@@ -624,6 +670,82 @@ function layout() {
 }
 
 // ── 快捷入口（模拟点击宿主已有控件） ──────────────────────────────────────────
+
+let dragState = null;
+
+function onResizePointerDown(ev) {
+  if (ev.button !== undefined && ev.button !== 0) return;
+  ev.preventDefault();
+  const rect = root.getBoundingClientRect();
+  dragState = { pointerId: ev.pointerId, startWidth: rect.width };
+  try {
+    ev.currentTarget.setPointerCapture(ev.pointerId);
+  } catch {
+    // ignore
+  }
+  document.documentElement.style.cursor = "col-resize";
+  window.addEventListener("pointermove", onResizePointerMove, true);
+  window.addEventListener("pointerup", onResizePointerUp, true);
+  window.addEventListener("pointercancel", onResizePointerUp, true);
+}
+
+function onResizePointerMove(ev) {
+  if (!dragState) return;
+  const surface = document.querySelector(".chat-surface");
+  if (!surface) return;
+  const sRect = surface.getBoundingClientRect();
+  const maxW = Math.max(200, Math.min(MAX_WIDTH, Math.round(sRect.width - 24)));
+  const width = Math.max(200, Math.min(maxW, Math.round(sRect.right - 12 - ev.clientX)));
+  customWidth = Math.max(MIN_WIDTH, width);
+  scheduleLayout();
+  ev.preventDefault();
+}
+
+function onResizePointerUp() {
+  if (!dragState) return;
+  const surface = document.querySelector(".chat-surface");
+  const sRect = surface ? surface.getBoundingClientRect() : null;
+  const maxW = sRect ? Math.max(200, Math.min(MAX_WIDTH, Math.round(sRect.width - 24))) : MAX_WIDTH;
+  if (customWidth !== null) {
+    customWidth = Math.max(MIN_WIDTH, Math.min(maxW, customWidth));
+    saveWidth(customWidth);
+  }
+  endResizeDrag();
+  scheduleLayout();
+}
+
+function endResizeDrag() {
+  if (!dragState) return;
+  dragState = null;
+  document.documentElement.style.cursor = "";
+  window.removeEventListener("pointermove", onResizePointerMove, true);
+  window.removeEventListener("pointerup", onResizePointerUp, true);
+  window.removeEventListener("pointercancel", onResizePointerUp, true);
+}
+
+function onResizeDoubleClick(ev) {
+  ev.preventDefault();
+  customWidth = null;
+  try {
+    localStorage.removeItem(WIDTH_KEY);
+  } catch {
+    // ignore
+  }
+  scheduleLayout();
+}
+
+function onResizeKeyDown(ev) {
+  if (ev.key !== "ArrowLeft" && ev.key !== "ArrowRight") return;
+  ev.preventDefault();
+  const surface = document.querySelector(".chat-surface");
+  const sRect = surface ? surface.getBoundingClientRect() : null;
+  const maxW = sRect ? Math.max(200, Math.min(MAX_WIDTH, Math.round(sRect.width - 24))) : MAX_WIDTH;
+  const current = customWidth !== null ? customWidth : Math.round(root.getBoundingClientRect().width) || 320;
+  const next = Math.max(MIN_WIDTH, Math.min(maxW, current + (ev.key === "ArrowLeft" ? 24 : -24)));
+  customWidth = next;
+  saveWidth(next);
+  scheduleLayout();
+}
 
 function findWorkTab(re) {
   const tabs = [...document.querySelectorAll(".work-panel-tab-button")];
@@ -814,6 +936,7 @@ async function refreshData() {
 export async function onLoad() {
   disposed = false;
   collapsed = loadCollapsed();
+  customWidth = loadWidth();
 
   styleEl = document.createElement("style");
   styleEl.setAttribute(STYLE_ATTR, "");
@@ -826,6 +949,9 @@ export async function onLoad() {
   renderAll();
   scheduleLayout();
 
+  refs.resize.addEventListener("pointerdown", onResizePointerDown);
+  refs.resize.addEventListener("dblclick", onResizeDoubleClick);
+  refs.resize.addEventListener("keydown", onResizeKeyDown);
   window.addEventListener("resize", scheduleLayout);
   document.addEventListener("visibilitychange", onVisibility);
 
@@ -885,6 +1011,12 @@ function cleanup() {
     }
   }
   unsubEvents = [];
+  if (refs.resize) {
+    refs.resize.removeEventListener("pointerdown", onResizePointerDown);
+    refs.resize.removeEventListener("dblclick", onResizeDoubleClick);
+    refs.resize.removeEventListener("keydown", onResizeKeyDown);
+  }
+  endResizeDrag();
   if (root) {
     root.remove();
     root = null;
