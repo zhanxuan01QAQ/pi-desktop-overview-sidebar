@@ -32,6 +32,8 @@ const ICON = {
     '<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="8" r="5.6"/><path d="M2.6 8h10.8M8 2.4c1.7 1.7 1.7 9.5 0 11.2M8 2.4c-1.7 1.7-1.7 9.5 0 11.2"/></svg>',
   plugins:
     '<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 2.6a1.6 1.6 0 0 1 3.2 0V3.6h2.4a.8.8 0 0 1 .8.8v2.4h1a1.6 1.6 0 0 1 0 3.2h-1v2.4a.8.8 0 0 1-.8.8H3.6a.8.8 0 0 1-.8-.8V3.4a.8.8 0 0 1 .8-.8H6z"/></svg>',
+  book:
+    '<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 3.4A1.4 1.4 0 0 1 4.4 2H13v9.4H4.4A1.4 1.4 0 0 0 3 12.8V3.4z"/><path d="M3 12.8A1.4 1.4 0 0 1 4.4 11.4H13V14H4.4A1.4 1.4 0 0 1 3 12.8z"/><path d="M5.6 4.6h5M5.6 6.8h3.4"/></svg>',
   check:
     '<svg viewBox="0 0 36 36" width="34" height="34" fill="none" aria-hidden="true"><circle cx="18" cy="18" r="15" stroke="currentColor" stroke-width="1.2" stroke-dasharray="2.4 3" opacity=".55"/><path d="M12 18.4l4 4 8-8.8" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>',
   spinner:
@@ -54,6 +56,7 @@ const STRINGS = {
     resizeLabel: "调整概览侧栏宽度",
     resizeHint: "拖拽调整宽度，双击恢复自动宽度",
     review: "审查",
+    docs: "文档",
     files: "文件",
     terminal: "终端",
     browser: "浏览器",
@@ -97,6 +100,7 @@ const STRINGS = {
     resizeLabel: "Resize overview sidebar",
     resizeHint: "Drag to resize; double-click to restore auto width",
     review: "Review",
+    docs: "Docs",
     files: "Files",
     terminal: "Terminal",
     browser: "Browser",
@@ -174,12 +178,14 @@ const CSS = `
 .ovs-item[data-state="completed"] .ovs-todo-box{border-color:#7fd88f;background:#7fd88f;color:#15171a}
 .ovs-item[data-state="completed"] .ovs-item-text{color:var(--ds-text-muted,#8a8f98);text-decoration:line-through}
 .ovs-progress{padding:4px 4px 6px 4px}
-.ovs-progress-main{display:flex;align-items:center;gap:11px;padding:8px 8px 6px}
-.ovs-progress-icon{display:inline-flex;color:var(--ds-text-primary,#ececec);flex:0 0 auto}
-.ovs-progress-icon[data-state="running"]{color:#7fd88f;animation:ovs-spin 1.2s linear infinite}
-.ovs-progress-icon[data-state="idle"]{color:var(--ds-text-muted,#8a8f98)}
-@keyframes ovs-spin{to{transform:rotate(360deg)}}
+.ovs-progress-main{display:flex;align-items:center;gap:11px;padding:8px 8px 4px}
+.ovs-orb{width:54px;height:54px;flex:0 0 auto;display:block;color:var(--ds-text-primary,#ececec)}
 .ovs-progress-state{font-size:15px;font-weight:600;letter-spacing:.1px}
+.ovs-dots{display:grid;grid-template-columns:repeat(28,1fr);gap:3px;padding:0 8px 8px}
+.ovs-dots i{height:4px;border-radius:999px;background:color-mix(in oklab,var(--ds-text-primary,#fff) 12%,transparent);transition:background .2s ease}
+.ovs-dots i.on{background:#7fd88f}
+.ovs-dots[data-indeterminate="true"] i{animation:ovs-dot-wave 1.4s ease-in-out infinite;animation-delay:calc(var(--i) * 38ms)}
+@keyframes ovs-dot-wave{0%,100%{background:color-mix(in oklab,var(--ds-text-primary,#fff) 10%,transparent)}50%{background:#7fd88f}}
 .ovs-progress-foot{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:2px 8px 2px;color:var(--ds-text-secondary,#9da5b4);font-size:12px;font-variant-numeric:tabular-nums}
 .ovs-progress-tools{display:inline-flex;align-items:center;gap:4px}
 .ovs-progress-tools .ovs-nav-chevron{width:11px;height:11px}
@@ -238,6 +244,7 @@ let unsubEvents = [];
 let refreshingData = false;
 let layoutBusy = false;
 
+let hostApi = null;
 let collapsed = false;
 let expanded = { context: true, subagents: true, todos: true, tasks: true };
 let customWidth = null;
@@ -417,6 +424,7 @@ function buildRoot() {
   refs.navButtons = {};
   const navDefs = [
     ["review", "review", true],
+    ["docs", "book", false],
     ["files", "file", false],
     ["terminal", "terminal", false],
     ["browser", "browser", false],
@@ -500,17 +508,30 @@ function buildRoot() {
   psec.dataset.key = "progress";
   const pbody = el("div", "ovs-progress");
   const pmain = el("div", "ovs-progress-main");
-  const picon = el("span", "ovs-progress-icon");
+  const porb = document.createElement("canvas");
+  porb.className = "ovs-orb";
+  porb.width = 108;
+  porb.height = 108;
+  porb.setAttribute("aria-hidden", "true");
   const pstate = el("span", "ovs-progress-state");
-  pmain.append(picon, pstate);
+  pmain.append(porb, pstate);
+  const pdots = el("div", "ovs-dots");
+  pdots.setAttribute("aria-hidden", "true");
+  const pdotNodes = [];
+  for (let i = 0; i < 28; i++) {
+    const d = document.createElement("i");
+    d.style.setProperty("--i", String(i));
+    pdots.append(d);
+    pdotNodes.push(d);
+  }
   const pfoot = el("div", "ovs-progress-foot");
   const ptools = el("span", "ovs-progress-tools");
   const ptime = el("span", "ovs-progress-time");
   pfoot.append(ptools, ptime);
-  pbody.append(pmain, pfoot);
+  pbody.append(pmain, pdots, pfoot);
   psec.append(pbody);
   body.append(psec);
-  refs.progress = { sec: psec, icon: picon, state: pstate, tools: ptools, time: ptime };
+  refs.progress = { sec: psec, orb: porb, state: pstate, dots: pdots, dotNodes: pdotNodes, tools: ptools, time: ptime };
 
   // no-session note
   refs.noSession = el("div", "ovs-nosession");
@@ -547,7 +568,7 @@ function renderStaticLabels() {
   refs.restoreBtn.title = t.restore;
   refs.resize.setAttribute("aria-label", t.resizeLabel);
   refs.resize.title = t.resizeHint;
-  for (const key of ["review", "files", "terminal", "browser", "plugins"]) {
+  for (const key of ["review", "docs", "files", "terminal", "browser", "plugins"]) {
     refs.navButtons[key].label.textContent = t[key];
   }
   refs.sections.subagents.label.textContent = t.subagents;
@@ -873,13 +894,220 @@ function taskStatusText(t, task) {
   return state === "exited" ? t.taskExited : state;
 }
 
+let orb = null;
+
+function orbShapeFromData() {
+  const runningSubs = data.subagents.some((x) => String(x?.status ?? "") === "running");
+  const runningTasks = data.tasks.some((x) => String(x?.state ?? "") === "running");
+  if (data.running || runningSubs || runningTasks) {
+    if (runningSubs) return "connecting";
+    if (runningTasks) return "working";
+    return data.toolCalls > 0 ? "working" : "searching";
+  }
+  if (data.hasMessages) return "composing";
+  return "thinking";
+}
+
+function colorToRgba(value, alpha) {
+  const v = String(value || "").trim();
+  let r = 236;
+  let g = 236;
+  let b = 236;
+  const m = /^rgba?\(\s*([\d.]+)[,\s]+([\d.]+)[,\s]+([\d.]+)/i.exec(v);
+  if (m) {
+    r = Number(m[1]);
+    g = Number(m[2]);
+    b = Number(m[3]);
+  } else if (/^#[0-9a-f]{6}$/i.test(v)) {
+    r = parseInt(v.slice(1, 3), 16);
+    g = parseInt(v.slice(3, 5), 16);
+    b = parseInt(v.slice(5, 7), 16);
+  } else if (/^#[0-9a-f]{3}$/i.test(v)) {
+    r = parseInt(v.slice(1, 2) + v.slice(1, 2), 16);
+    g = parseInt(v.slice(2, 3) + v.slice(2, 3), 16);
+    b = parseInt(v.slice(3, 4) + v.slice(3, 4), 16);
+  }
+  return `rgba(${Math.round(r)},${Math.round(g)},${Math.round(b)},${Math.max(0, Math.min(1, alpha))})`;
+}
+
+function initOrb(canvas) {
+  if (!canvas) return;
+  const dots = [];
+  const N = 92;
+  for (let i = 0; i < N; i++) {
+    const y = 1 - (i / (N - 1)) * 2;
+    const r = Math.sqrt(Math.max(0, 1 - y * y));
+    const phi = i * Math.PI * (3 - Math.sqrt(5));
+    dots.push({
+      x: Math.cos(phi) * r,
+      y,
+      z: Math.sin(phi) * r,
+      seed: (i * 1.61803398875) % (Math.PI * 2),
+      size: 0.72 + ((i * 37) % 10) / 14,
+    });
+  }
+  const dpr = Math.min(2, window.devicePixelRatio || 1);
+  canvas.width = Math.round(54 * dpr);
+  canvas.height = Math.round(54 * dpr);
+  let reduced = false;
+  try {
+    reduced = !!window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches;
+  } catch {
+    reduced = false;
+  }
+  orb = {
+    canvas,
+    ctx: canvas.getContext("2d"),
+    dots,
+    shape: orbShapeFromData(),
+    raf: 0,
+    t0: performance.now(),
+    reduced,
+    fg: getComputedStyle(canvas).color || "#ececec",
+    accent: "#7fd88f",
+  };
+  drawOrbFrame(orb, 0);
+  if (orb.reduced) return;
+  const loop = (now) => {
+    if (!orb || disposed) return;
+    orb.raf = requestAnimationFrame(loop);
+    if (document.hidden) return;
+    drawOrbFrame(orb, (now - orb.t0) / 1000);
+  };
+  orb.raf = requestAnimationFrame(loop);
+}
+
+function destroyOrb() {
+  if (orb?.raf) cancelAnimationFrame(orb.raf);
+  orb = null;
+}
+
+function updateOrb() {
+  if (!orb) return;
+  const shape = orbShapeFromData();
+  if (orb.shape !== shape) {
+    orb.shape = shape;
+    try {
+      orb.fg = getComputedStyle(orb.canvas).color || orb.fg;
+    } catch {
+      // ignore
+    }
+    if (orb.reduced) drawOrbFrame(orb, 0);
+  }
+}
+
+function drawOrbFrame(o, t) {
+  const ctx = o.ctx;
+  const W = o.canvas.width;
+  const H = o.canvas.height;
+  if (!ctx || !W || !H) return;
+  ctx.clearRect(0, 0, W, H);
+  const cx = W / 2;
+  const cy = H / 2;
+  const R = W * 0.35;
+  const shape = o.shape;
+  let speed = 0.26;
+  let radius = 0.82;
+  let pulse = 0;
+  if (shape === "searching") {
+    speed = 0.95;
+    radius = 0.84;
+    pulse = 0.075;
+  } else if (shape === "working") {
+    speed = 1.55;
+    radius = 1.0;
+  } else if (shape === "composing") {
+    speed = 0.58;
+    radius = 1.04;
+    pulse = 0.03;
+  } else if (shape === "connecting") {
+    speed = 0.72;
+    radius = 1.0;
+  }
+  const glow = ctx.createRadialGradient(cx, cy, 0, cx, cy, R * 1.45);
+  glow.addColorStop(0, colorToRgba(o.accent, shape === "thinking" ? 0.04 : 0.13));
+  glow.addColorStop(1, colorToRgba(o.accent, 0));
+  ctx.fillStyle = glow;
+  ctx.fillRect(0, 0, W, H);
+
+  const rot = t * speed;
+  const cosR = Math.cos(rot);
+  const sinR = Math.sin(rot);
+  const tilt = 0.34 + (shape === "searching" ? Math.sin(t * 0.65) * 0.18 : 0);
+  const cosT = Math.cos(tilt);
+  const sinT = Math.sin(tilt);
+  const pts = [];
+  for (let i = 0; i < o.dots.length; i++) {
+    const d = o.dots[i];
+    const rr = R * radius * (1 + (pulse ? Math.sin(t * 2.2 + d.seed) * pulse : 0));
+    const x1 = d.x * cosR + d.z * sinR;
+    const z1 = -d.x * sinR + d.z * cosR;
+    const y2 = d.y * cosT - z1 * sinT;
+    const z2 = d.y * sinT + z1 * cosT;
+    const persp = 1 / (1.9 - z2 * 0.55);
+    pts.push({
+      sx: cx + x1 * rr * persp,
+      sy: cy + y2 * rr * persp,
+      z: z2,
+      alpha: 0.3 + Math.max(0, (z2 + 1) / 2) * 0.52,
+      i,
+    });
+  }
+  if (shape === "connecting") {
+    ctx.lineWidth = Math.max(1, W * 0.008);
+    for (let i = 0; i < pts.length; i += 9) {
+      const a = pts[i];
+      const b = pts[(i + 5) % pts.length];
+      ctx.strokeStyle = colorToRgba(o.accent, 0.2 + 0.16 * Math.max(0, a.z));
+      ctx.beginPath();
+      ctx.moveTo(a.sx, a.sy);
+      ctx.lineTo(b.sx, b.sy);
+      ctx.stroke();
+    }
+  }
+  const unit = (W / 108) * 1.35;
+  for (const pt of pts) {
+    const d = o.dots[pt.i];
+    const highlight =
+      (shape === "working" && (pt.i % 7 === 0 || Math.sin(t * 4 + d.seed) > 0.72)) ||
+      (shape === "composing" && Math.sin(t * 1.6 - d.y * 3) > 0.76) ||
+      (shape === "connecting" && pt.i % 9 === 0) ||
+      (shape === "thinking" && pt.i % 13 === 0);
+    const r = (pt.i % 9 === 0 ? 1.75 : unit) * d.size * (0.76 + 0.26 * Math.max(0, pt.z));
+    ctx.beginPath();
+    ctx.fillStyle = highlight ? colorToRgba(o.accent, 0.95) : colorToRgba(o.fg, pt.alpha * 0.82);
+    ctx.arc(pt.sx, pt.sy, Math.max(0.7, r), 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.beginPath();
+  ctx.fillStyle = shape === "thinking" ? colorToRgba(o.fg, 0.35) : colorToRgba(o.accent, 0.9);
+  ctx.arc(cx, cy, Math.max(1.4, W * 0.026), 0, Math.PI * 2);
+  ctx.fill();
+}
+
+function renderDotMatrix() {
+  const p = refs.progress;
+  if (!p?.dotNodes?.length) return;
+  const total = data.todos.filter((x) => String(x?.status ?? "") !== "cancelled").length;
+  const done = data.todos.filter((x) => String(x?.status ?? "") === "completed").length;
+  let frac = 0;
+  let indeterminate = false;
+  if (total > 0) frac = done / total;
+  else if (data.running) indeterminate = true;
+  else if (data.hasMessages) frac = 1;
+  p.dots.dataset.indeterminate = indeterminate ? "true" : "false";
+  const M = p.dotNodes.length;
+  const lit = Math.round(frac * M);
+  for (let i = 0; i < M; i++) {
+    p.dotNodes[i].classList.toggle("on", !indeterminate && i < lit);
+  }
+}
+
 function renderProgress() {
   const t = s();
   const p = refs.progress;
   const running = data.running;
   const state = running ? "running" : data.hasMessages ? "done" : "idle";
-  p.icon.dataset.state = state;
-  p.icon.innerHTML = state === "running" ? ICON.spinner : state === "done" ? ICON.check : ICON.idle;
   p.state.textContent = state === "running" ? t.running : state === "done" ? t.done : t.idle;
   p.tools.textContent = t.toolCalls(data.toolCalls);
   // decorative chevron
@@ -890,6 +1118,8 @@ function renderProgress() {
   p.time.textContent = t.elapsed(fmtElapsed(elapsed));
   refs.noSession.style.display = data.sessionId ? "none" : "";
   refs.noSession.textContent = data.sessionId ? "" : t.noSession;
+  renderDotMatrix();
+  updateOrb();
 }
 
 function elapsedMs() {
@@ -1078,13 +1308,34 @@ function syncContextClone() {
   refs.contextClone.append(clone);
 }
 
-function forwardCloneClick(ev) {
-  const target = ev.target instanceof Element
-    ? ev.target.closest("button,[role='button'],[role='menuitem'],[role='menuitemradio'],a,[data-action],summary")
-    : null;
-  if (!target) return;
-  const clone = refs.contextClone?.firstElementChild;
-  if (!clone || !clone.contains(target)) return;
+function docPathFromContextRow(row) {
+  if (!row) return null;
+  try {
+    const isRow = row.classList?.contains("session-context-row") || !!row.querySelector?.(".session-context-text");
+    if (!isRow) return null;
+    const candidates = [];
+    const hint = typeof row.getAttribute === "function" ? row.getAttribute("title") || "" : "";
+    if (hint.includes(" · ")) candidates.push(hint.split(" · ").pop());
+    if (hint) candidates.push(hint);
+    const textEl = row.querySelector ? row.querySelector(".session-context-text > span") : null;
+    if (textEl?.textContent) candidates.push(textEl.textContent.trim());
+    for (let c of candidates) {
+      c = String(c || "")
+        .trim()
+        .replace(/^["'“”]+|["'“”]+$/g, "");
+      if (!c) continue;
+      const normalized = c.replace(/\\/g, "/");
+      if (/\.(pdf|docx?|xlsx?|csv|tsv|md|markdown|txt|odt|rtf|pptx?)$/i.test(normalized)) {
+        return normalized;
+      }
+    }
+  } catch {
+    // ignore
+  }
+  return null;
+}
+
+function forwardCloneToHost(target, clone) {
   const hostBody = document.querySelector(".session-context-surface .session-context-body");
   if (!hostBody) return;
   const path = [];
@@ -1100,11 +1351,42 @@ function forwardCloneClick(ev) {
     orig = orig.childNodes[path[i]];
     if (!orig) return;
   }
-  ev.preventDefault();
-  ev.stopPropagation();
   if (typeof orig.click === "function") orig.click();
   else orig.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
   setTimeout(() => syncContextClone(), 60);
+}
+
+function forwardCloneClick(ev) {
+  const target = ev.target instanceof Element
+    ? ev.target.closest("button,[role='button'],[role='menuitem'],[role='menuitemradio'],a,[data-action],summary")
+    : null;
+  if (!target) return;
+  const clone = refs.contextClone?.firstElementChild;
+  if (!clone || !clone.contains(target)) return;
+  const docPath = docPathFromContextRow(target);
+  if (docPath) {
+    ev.preventDefault();
+    ev.stopPropagation();
+    void openPreviewView(docPath).then((ok) => {
+      if (!ok) forwardCloneToHost(target, clone);
+    });
+    return;
+  }
+  ev.preventDefault();
+  ev.stopPropagation();
+  forwardCloneToHost(target, clone);
+}
+
+async function openPreviewView(path) {
+  if (!hostApi || typeof hostApi.dispatch !== "function") return false;
+  try {
+    const args = path ? { path } : {};
+    const res = await hostApi.dispatch("plugin.call", { method: "openPreview", args });
+    return !(res && res.ok === false);
+  } catch (err) {
+    console.warn("[overview-sidebar] openPreview failed", err);
+    return false;
+  }
 }
 
 function focusContextSection() {
@@ -1198,6 +1480,12 @@ function runNavAction(key) {
     case "review": {
       openWorkTool(/审查|review|changes?|更改|diff/i);
       setTimeout(() => focusContextSection(), 200);
+      break;
+    }
+    case "docs": {
+      void openPreviewView("").then((ok) => {
+        if (!ok) openWorkTool(/文档|预览|preview|office/i);
+      });
       break;
     }
     case "files":
@@ -1329,7 +1617,8 @@ async function refreshData() {
 
 // ── 生命周期 ─────────────────────────────────────────────────────────────────
 
-export async function onLoad() {
+export async function onLoad(api) {
+  hostApi = api || null;
   disposed = false;
   collapsed = loadCollapsed();
   customWidth = loadWidth();
@@ -1342,6 +1631,7 @@ export async function onLoad() {
   buildRoot();
   document.body.appendChild(root);
   applyCollapsed();
+  initOrb(refs.progress.orb);
   renderAll();
   scheduleLayout();
 
@@ -1399,6 +1689,8 @@ function cleanup() {
     cancelAnimationFrame(raf);
     raf = 0;
   }
+  destroyOrb();
+  hostApi = null;
   window.removeEventListener("resize", scheduleLayout);
   document.removeEventListener("visibilitychange", onVisibility);
   for (const off of unsubEvents) {

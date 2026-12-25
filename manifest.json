@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "io.github.zhanxuan01qaq.overview-sidebar",
   "name": "会话概览侧栏",
-  "version": "0.1.4",
+  "version": "0.2.0",
   "main": "main.js",
   "author": "zhanxuan01QAQ",
   "license": "MIT",
@@ -11,23 +11,41 @@
   "engines": {
     "piDesktop": ">=0.25.0"
   },
-  "categories": ["desktop-system"],
-  "keywords": ["overview", "sidebar", "subagents", "background", "概览", "侧栏", "子智能体", "后台任务", "待办"],
-  "description": "参考 Codex / agy-powertools 的右侧「概览」侧栏：一张卡片聚合当前会话的快捷入口（审查 / 文件 / 终端 / 浏览器 / 插件）、会话上下文、子智能体、待办、后台任务与任务进度（状态、工具调用次数、用时）。可收起成小圆点，并可拖拽调整宽度；宿主原本独立的「会话上下文」卡片和聊天框上方的任务停靠条（子智能体 / 待办 / 后台任务）都已合并成概览自己的分区（宿主原组件隐藏），后台任务可展开看输出，运行中的子智能体与任务可停止。",
-  "safetyNotes": "在渲染层里读取当前会话的 DOM（活动会话 id、工作面板标签、会话上下文卡片位置）并调用 PI-Desktop 自带的本地桥接接口展示概览数据：subagentsList / todosGet / backgroundTasksList / sessionGet / backgroundTasksOutput（只读），以及仅在用户点击「停止」时调用 backgroundTasksStop / agentStopSubagents。把宿主的「会话上下文」内容镜像进本卡片、隐藏宿主独立卡片与聊天框上方的任务停靠条，点击镜像内容时只是转发为对宿主原按钮的点击。不联网、不读写文件、不读取供应商密钥，也不直接修改宿主 React 状态：只注入自己的 DOM 与样式，点击快捷入口时只是模拟点击宿主已有的按钮（工作面板标签 / 启动器 / 侧栏导航）。卸载时移除全部注入内容并恢复宿主原组件显示。",
-  "changelog": "0.1.4 — 把聊天框上方的任务停靠条（子智能体 / 待办 / 后台任务）合并进概览侧栏：隐藏宿主任务停靠条，改用概览自己的分区与行样式展示；待办带进度条与进行中/已取消状态；子智能体显示状态、模型、当前工具与耗时；后台任务显示状态、退出码、耗时，点击可展开查看输出（运行中每秒刷新），运行中的子智能体与任务可点「停止」；分区默认展开，无数据时自动隐藏。\n0.1.3 — 把宿主的「会话上下文」卡片合并进概览侧栏：新增可折叠的「会话上下文」分区（镜像宿主内容，点击行/全部仍转发给宿主处理），并隐藏原独立卡片与其工具栏开关。\n0.1.2 — 概览侧栏支持拖拽左边缘调整宽度（240–560px，双击恢复自动宽度，宽度记在本地；聚焦把手可用 ←/→ 微调）。\n0.1.1 — 补齐 i18n.zh-CN（插件中心上架要求），无功能变化。\n0.1.0 — 首个版本：右侧概览侧栏（快捷入口、子智能体、待办、后台任务、任务进度）。",
-  "permissions": ["renderer.extension"],
+  "categories": ["desktop-system", "productivity"],
+  "keywords": ["overview", "sidebar", "subagents", "background", "preview", "pdf", "docx", "excel", "概览", "侧栏", "子智能体", "后台任务", "待办", "文档预览", "PDF", "Word", "Excel"],
+  "description": "参考 Codex / agy-powertools 的右侧「概览」侧栏：一张卡片聚合当前会话的快捷入口（审查 / 文档 / 文件 / 终端 / 浏览器 / 插件）、会话上下文、子智能体、待办、后台任务与任务进度（粒子球 + 点阵进度条）。可收起成小圆点，并可拖拽调整宽度；宿主原本独立的「会话上下文」卡片和聊天框上方的任务停靠条（子智能体 / 待办 / 后台任务）都已合并成概览自己的分区（宿主原组件隐藏）。附带「文档预览」工作面板视图：PDF 用 PDF.js 渲染（分页 / 缩放 / 搜索跳页 / 文本选择）；Word 优先用本机 LibreOffice Headless 转临时 PDF（按文件版本缓存，不改原文件）再走 PDF.js，未安装时回退 docx-preview HTML 渲染；Excel / CSV / TSV 原生表格（工作表切换 / 搜索 / 分页）；文本代码与图片只读预览。",
+  "safetyNotes": "渲染层：读取当前会话的 DOM（活动会话 id、工作面板标签、会话上下文卡片位置）并调用 PI-Desktop 自带的本地桥接接口展示概览数据：subagentsList / todosGet / backgroundTasksList / sessionGet / backgroundTasksOutput（只读），以及仅在用户点击「停止」时调用 backgroundTasksStop / agentStopSubagents。把宿主的「会话上下文」内容镜像进本卡片、隐藏宿主独立卡片与聊天框上方的任务停靠条，点击镜像内容时转发为对宿主原按钮的点击（文档类的行改为打开本插件的文档预览视图）。不联网、不读取供应商密钥，也不直接修改宿主 React 状态：只注入自己的 DOM 与样式，点击快捷入口时模拟点击宿主已有的按钮。主进程：应「文档预览」视图请求，经由受 manifest.fs 读取范围（**/*）约束的 pi.fs 接口只读访问工作区文件，不解锁写入/删除；表格解析在工作区外的纯计算完成；如果本机安装了 LibreOffice，会在用户打开受支持的 Word/演示文档时调用 soffice --headless 把文档转为临时 PDF，仅写入系统临时目录（pi-overview-sidebar-preview），按文件路径+大小+修改时间缓存、最多保留 20 份，不修改原始文件；不会上传任何内容。视图：隔离页面，只通过 window.pluginBridge 调用本插件的 ovsPreview.* 通道；PDF.js、docx-preview 与字体/CMap 资源全部随插件本地打包，不访问网络。卸载时移除全部注入内容、恢复宿主原组件显示。",
+  "changelog": "0.2.0 — ① 新增「文档预览」工作面板视图：PDF 用 PDF.js 渲染（连续滚动分页、缩放、搜索跳页、文本选择）；Word (.docx) 优先用本机 LibreOffice Headless 转临时 PDF（按文件版本缓存、不改原文件）再用 PDF.js 查看，未安装或失败时回退 docx-preview（HTML 渲染、大纲、搜索、缩放）；.doc/.odt/.rtf/.pptx 在安装 LibreOffice 时可转 PDF 预览；Excel / CSV / TSV 原生解析表格（工作表切换、搜索、分页、冻结行列提示）；文本/代码与图片只读预览；工作区文档列表可筛选。② 概览新增「文档」快捷入口，并在「会话上下文」里点击 PDF/Word/Excel/Markdown/文本行时直接打开文档预览。③ 参考 agy-powertools 的视觉：任务进度改为 Canvas 粒子球（5 种形态随状态变化）+ 点阵进度条；模块仍可收起/拖拽调宽。\n0.1.4 — 把聊天框上方的任务停靠条（子智能体 / 待办 / 后台任务）合并进概览侧栏：隐藏宿主任务停靠条，改用概览自己的分区与行样式展示；待办带进度条与进行中/已取消状态；子智能体显示状态、模型、当前工具与耗时；后台任务显示状态、退出码、耗时，点击可展开查看输出（运行中每秒刷新），运行中的子智能体与任务可点「停止」；分区默认展开，无数据时自动隐藏。\n0.1.3 — 把宿主的「会话上下文」卡片合并进概览侧栏：新增可折叠的「会话上下文」分区（镜像宿主内容，点击行/全部仍转发给宿主处理），并隐藏原独立卡片与其工具栏开关。\n0.1.2 — 概览侧栏支持拖拽左边缘调整宽度（240–560px，双击恢复自动宽度，宽度记在本地；聚焦把手可用 ←/→ 微调）。\n0.1.1 — 补齐 i18n.zh-CN（插件中心上架要求），无功能变化。\n0.1.0 — 首个版本：右侧概览侧栏（快捷入口、子智能体、待办、后台任务、任务进度）。",
+  "permissions": ["renderer.extension", "ui.view", "fs.read"],
+  "fs": {
+    "read": {
+      "scope": ["**/*"]
+    }
+  },
   "renderer": "renderer/overview.mjs",
+  "rendererActions": ["plugin.call"],
+  "rendererCallMethods": ["openPreview"],
+  "contributes": {
+    "views": [
+      {
+        "id": "preview",
+        "title": { "en": "Document Preview", "zh-CN": "文档预览" },
+        "icon": "book",
+        "entry": "views/preview.html",
+        "order": 20
+      }
+    ]
+  },
   "i18n": {
     "en": {
       "name": "Session Overview Sidebar",
-      "description": "A Codex / agy-powertools style Overview panel on the right: one card that aggregates quick links (Review / Files / Terminal / Browser / Plugins), Session context, subagents, todos, background tasks and task progress (status, tool calls, elapsed time). Collapses to a small dot and supports drag-resizing. Both the host's standalone Session Context card and the task dock above the composer (subagents / todos / background tasks) are merged into Overview's own sections (the host originals are hidden); background task output can be expanded and running subagents/tasks can be stopped.",
-      "safetyNotes": "In the renderer it reads DOM state (active session id, work-panel tabs, Session Context position) and calls PI-Desktop's own local bridge to display overview data: subagentsList / todosGet / backgroundTasksList / sessionGet / backgroundTasksOutput (read-only), plus backgroundTasksStop / agentStopSubagents only when the user clicks Stop. It mirrors the host's Session Context content into this card, hides the original card and the task dock above the composer, and forwards clicks on the mirror to the host's original buttons. No network, no file access, no provider secrets, and host React state is never mutated directly: it only injects its own DOM and styles, and quick links simulate clicks on existing host buttons (work-panel tabs / launcher / sidebar nav). Everything injected is removed on unload and the host originals are restored."
+      "description": "A Codex / agy-powertools style Overview panel on the right: one card that aggregates quick links (Review / Docs / Files / Terminal / Browser / Plugins), Session context, subagents, todos, background tasks and task progress (particle orb + dot-matrix bar). Collapses to a small dot and supports drag-resizing. Both the host's standalone Session Context card and the task dock above the composer (subagents / todos / background tasks) are merged into Overview's own sections (the host originals are hidden). Includes a Document Preview work-panel view: PDF via PDF.js (pages / zoom / search jump / text selection); Word converted to a cached temp PDF via local LibreOffice Headless first (cached per file version, originals untouched) and viewed in PDF.js, falling back to docx-preview HTML rendering when LibreOffice is absent; Excel / CSV / TSV with sheets, search and paging; read-only text/code and image previews.",
+      "safetyNotes": "Renderer: reads DOM state (active session id, work-panel tabs, Session Context position) and calls PI-Desktop's local bridge to display overview data: subagentsList / todosGet / backgroundTasksList / sessionGet / backgroundTasksOutput (read-only), plus backgroundTasksStop / agentStopSubagents only when the user clicks Stop. It mirrors the host's Session Context content into this card, hides the original card and the task dock above the composer, forwards clicks on the mirror to the host's original buttons (document rows open this plugin's preview view instead). No network, no provider secrets, and host React state is never mutated directly: it only injects its own DOM and styles. Main process: on request from the Document Preview view it reads workspace files through pi.fs within manifest.fs read scope (**/*), read-only; spreadsheet parsing is pure computation; if LibreOffice is installed, opening a supported Word/presentation document runs soffice --headless to convert it to a temporary PDF written only to the OS temp directory (pi-overview-sidebar-preview), cached by path+size+mtime with at most 20 files; originals are never modified and nothing is uploaded. View: sandboxed page calling only this plugin's ovsPreview.* channels via window.pluginBridge; PDF.js, docx-preview and fonts/CMaps are bundled locally with no network access. Everything injected is removed on unload and host originals are restored."
     },
     "zh-CN": {
       "name": "会话概览侧栏",
-      "description": "参考 Codex / agy-powertools 的右侧「概览」侧栏：一张卡片聚合当前会话的快捷入口（审查 / 文件 / 终端 / 浏览器 / 插件）、会话上下文、子智能体、待办、后台任务与任务进度（状态、工具调用次数、用时）。可收起成小圆点，并可拖拽调整宽度；宿主原本独立的「会话上下文」卡片和聊天框上方的任务停靠条（子智能体 / 待办 / 后台任务）都已合并成概览自己的分区（宿主原组件隐藏），后台任务可展开看输出，运行中的子智能体与任务可停止。",
-      "safetyNotes": "在渲染层里读取当前会话的 DOM（活动会话 id、工作面板标签、会话上下文卡片位置）并调用 PI-Desktop 自带的本地桥接接口展示概览数据：subagentsList / todosGet / backgroundTasksList / sessionGet / backgroundTasksOutput（只读），以及仅在用户点击「停止」时调用 backgroundTasksStop / agentStopSubagents。把宿主的「会话上下文」内容镜像进本卡片、隐藏宿主独立卡片与聊天框上方的任务停靠条，点击镜像内容时只是转发为对宿主原按钮的点击。不联网、不读写文件、不读取供应商密钥，也不直接修改宿主 React 状态：只注入自己的 DOM 与样式，点击快捷入口时只是模拟点击宿主已有的按钮（工作面板标签 / 启动器 / 侧栏导航）。卸载时移除全部注入内容并恢复宿主原组件显示。"
+      "description": "参考 Codex / agy-powertools 的右侧「概览」侧栏：一张卡片聚合当前会话的快捷入口（审查 / 文档 / 文件 / 终端 / 浏览器 / 插件）、会话上下文、子智能体、待办、后台任务与任务进度（粒子球 + 点阵进度条）。可收起成小圆点，并可拖拽调整宽度；宿主原本独立的「会话上下文」卡片和聊天框上方的任务停靠条（子智能体 / 待办 / 后台任务）都已合并成概览自己的分区（宿主原组件隐藏）。附带「文档预览」工作面板视图：PDF 用 PDF.js 渲染（分页 / 缩放 / 搜索跳页 / 文本选择）；Word 优先用本机 LibreOffice Headless 转临时 PDF（按文件版本缓存，不改原文件）再走 PDF.js，未安装时回退 docx-preview HTML 渲染；Excel / CSV / TSV 原生表格（工作表切换 / 搜索 / 分页）；文本代码与图片只读预览。",
+      "safetyNotes": "渲染层：读取当前会话的 DOM（活动会话 id、工作面板标签、会话上下文卡片位置）并调用 PI-Desktop 自带的本地桥接接口展示概览数据：subagentsList / todosGet / backgroundTasksList / sessionGet / backgroundTasksOutput（只读），以及仅在用户点击「停止」时调用 backgroundTasksStop / agentStopSubagents。把宿主的「会话上下文」内容镜像进本卡片、隐藏宿主独立卡片与聊天框上方的任务停靠条，点击镜像内容时转发为对宿主原按钮的点击（文档类的行改为打开本插件的文档预览视图）。不联网、不读取供应商密钥，也不直接修改宿主 React 状态：只注入自己的 DOM 与样式，点击快捷入口时模拟点击宿主已有的按钮。主进程：应「文档预览」视图请求，经由受 manifest.fs 读取范围（**/*）约束的 pi.fs 接口只读访问工作区文件，不解锁写入/删除；表格解析在工作区外的纯计算完成；如果本机安装了 LibreOffice，会在用户打开受支持的 Word/演示文档时调用 soffice --headless 把文档转为临时 PDF，仅写入系统临时目录（pi-overview-sidebar-preview），按文件路径+大小+修改时间缓存、最多保留 20 份，不修改原始文件；不会上传任何内容。视图：隔离页面，只通过 window.pluginBridge 调用本插件的 ovsPreview.* 通道；PDF.js、docx-preview 与字体/CMap 资源全部随插件本地打包，不访问网络。卸载时移除全部注入内容、恢复宿主原组件显示。"
     }
   }
 }
