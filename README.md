@@ -55,3 +55,6 @@ node tests/overview-ui.cjs
 - 0.4.1：恢复紧凑悬浮窗并减少空闲消耗。
 
 - 0.4.8：文件入口一律进入自建的文档阅读和文件树面板，不跳转原生文件管理器。
+
+### 0.4.9 Git Summary
+Optional Git Lens Multi-repo 0.1.2 supplies a compact, session-bound branch and change summary below background tasks. At most five colored file rows, auto-fold when clean, and a link to the existing Git view. Overview never runs Git itself.

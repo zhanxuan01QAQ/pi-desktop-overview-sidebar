@@ -10,6 +10,8 @@ const REFRESH_MS = 2000;
 const IDLE_REFRESH_MS = 10000;
 const TICK_MS = 1000;
 const SECTION_EDIT_GRACE = 3000;
+const GIT_SUMMARY_MS = 3000;
+const GIT_PROVIDER = "io.github.zhanxuan01qaq.gitlens-multirepo";
 const DOC_PREVIEW_EVENT = "pi-document-preview:open";
 const DOC_PREVIEW_READY_ATTR = "data-pi-document-preview-ready";
 const CLICKABLE_SEL =
@@ -187,6 +189,21 @@ const CSS = `
 .ovs-sec-label{flex:0 0 auto}
 .ovs-count{margin-left:2px;color:var(--ds-text-muted,#8a8f98);font-size:11.5px;font-weight:500;font-variant-numeric:tabular-nums}
 .ovs-ticks{margin-left:auto;flex:0 0 auto;width:24px;height:11px;color:var(--ds-text-muted,#8a8f98);opacity:.45;background:repeating-linear-gradient(to bottom,currentColor 0 1px,transparent 1px 4px)}
+
+.ovs-git-branch{min-width:0;flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:11.5px;color:var(--ds-text-secondary,#b6bac2)}
+.ovs-git-count{white-space:nowrap;flex:0 0 auto;font-size:10.5px;margin:0}
+.ovs-git-sec .ovs-ticks{margin-left:0;width:16px}
+.ovs-git-list{gap:1px}
+.ovs-git-group{font-size:11px;color:var(--ds-text-muted,#8a8f98);padding:3px 6px 1px}
+.ovs-git-file{display:flex;align-items:center;gap:7px;width:100%;border:0;background:transparent;border-radius:5px;padding:3px 6px;text-align:left;color:var(--ds-text-secondary,#b6bac2);font:inherit;font-size:11.5px;cursor:pointer;min-width:0}
+.ovs-git-file:hover{background:color-mix(in oklab,currentColor 7%,transparent)}
+.ovs-git-name{min-width:0;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ovs-git-code{font-family:monospace;font-weight:600;flex:0 0 auto;min-width:18px;text-align:right}
+.ovs-git-code[data-code="M"],.ovs-git-code[data-code="T"]{color:var(--ds-warning,color-mix(in oklab,var(--ds-text-primary,#ececec) 26%,#d29922))}
+.ovs-git-code[data-code="A"],.ovs-git-code[data-code="??"]{color:var(--ds-success,color-mix(in oklab,var(--ds-text-primary,#ececec) 26%,#3fb950))}
+.ovs-git-code[data-code="D"],.ovs-git-code[data-code="U"]{color:var(--ds-error,color-mix(in oklab,var(--ds-text-primary,#ececec) 18%,#f85149))}
+.ovs-git-code[data-code="R"],.ovs-git-code[data-code="C"]{color:var(--ds-info,color-mix(in oklab,var(--ds-text-primary,#ececec) 26%,#58a6ff))}
+
 .ovs-sec-body{padding:0 4px 6px 10px;display:flex;flex-direction:column;gap:2px}
 .ovs-sec-content{display:grid;grid-template-rows:0fr;opacity:0;visibility:hidden;transition:grid-template-rows 220ms cubic-bezier(.2,.75,.25,1),opacity 180ms ease,visibility 0s linear 220ms}
 .ovs-sec[data-open="true"]>.ovs-sec-content{grid-template-rows:1fr;opacity:1;visibility:visible;transition-delay:0s}
@@ -310,7 +327,8 @@ let fileSignature = null;
 let fileActiveUntil = 0;
 
 const ui = { expanded: false };
-const SECTION_KEYS = ["context", "subagents", "todos", "tasks"];
+const SECTION_KEYS = ["context", "subagents", "todos", "tasks", "git"];
+let gitSession=null, gitResult=null, gitBusy=false, gitNextAt=0, gitSignature=null, gitGeneration=0;
 const expandedSections = Object.fromEntries(SECTION_KEYS.map(key => [key, false]));
 const sectionControls = Object.fromEntries(SECTION_KEYS.map(key => [key, { active: false, override: null }]));
 let sectionSessionId = null;
@@ -675,6 +693,17 @@ function buildRoot() {
     body.append(sec);
   }
 
+  // Compact Git summary, between background tasks and the live footer.
+  {
+    const sec=el("section","ovs-sec ovs-git-sec");sec.dataset.key="git";
+    const hbtn=el("button","ovs-sec-head");hbtn.type="button";hbtn.setAttribute("aria-expanded","false");
+    const label=el("span","ovs-sec-label","Git"),branch=el("span","ovs-git-branch"),count=el("span","ovs-count ovs-git-count");
+    const ticks=el("span","ovs-ticks");ticks.setAttribute("aria-hidden","true");
+    hbtn.append(label,branch,count,ticks);hbtn.addEventListener("click",()=>toggleSection("git"));
+    const list=el("div","ovs-sec-body ovs-git-list");
+    const content=attachSectionContent(sec,hbtn,"git",list);refs.sections.git={sec,hbtn,label,branch,count,list,content};body.append(sec);
+  }
+
   // bottom progress section
   const psec = el("section", "ovs-sec");
   psec.dataset.key = "progress";
@@ -755,7 +784,7 @@ function applySectionState(section, header, content, open) {
 }
 
 function applySectionExpanded() {
-  for (const key of ["subagents", "todos", "tasks"]) {
+  for (const key of ["subagents", "todos", "tasks", "git"]) {
     const sec = refs.sections?.[key];
     if (!sec) continue;
     const open = expandedSections[key] !== false;
@@ -1356,6 +1385,66 @@ function renderEntryBadge() {
   }
 }
 
+
+function gitCount(result){
+  return ["unstaged","staged","untracked","conflicts"].reduce((n,k)=>n+Math.max(0,Number(result?.groups?.[k]?.count)||0),0);
+}
+function renderGitSection(){
+ const sec=refs.sections?.git;if(!sec)return;
+ const result=gitSession===getActiveSessionId()?gitResult:null;
+ const zh=pickLocale()==="zh", signature=JSON.stringify([result,zh]);
+ if(gitSignature===signature)return;gitSignature=signature;
+ sec.list.replaceChildren();sec.branch.textContent="";sec.branch.title="";
+ sec.count.textContent="";
+ function openLink(text){const b=el("button","ovs-summary",text);b.type="button";b.addEventListener("click",()=>void openGitTool());sec.list.append(b);}
+ if(result?.state!=="ready"){
+  sec.branch.textContent=result?.state==="unbound"?(zh?"未绑定仓库":"No repository bound"):(zh?"未获取状态":"Status unavailable");
+  openLink(result?.state==="unbound"?(zh?"选择 Git 仓库":"Choose repository"):(zh?"打开 Git 查看":"Open Git"));return;
+ }
+ sec.branch.textContent=result.branch||"HEAD";sec.branch.title=(result.repo?result.repo+" / ":"")+sec.branch.textContent;
+ const count=gitCount(result);
+ if(!count){sec.count.textContent=zh?"无变更":"Clean";openLink(zh?"打开 Git":"Open Git");return;}
+ const groups=[["unstaged",zh?"修改":"Modified"],["staged",zh?"已暂存":"Staged"],["untracked",zh?"未跟踪":"Untracked"],["conflicts",zh?"冲突":"Conflicts"]];
+ const groupsCounts=groups.map(([k,name])=>[k,name,Math.max(0,Number(result.groups?.[k]?.count)||0)]);
+ sec.count.textContent=groupsCounts.filter(x=>x[2]).map(([k,name,n])=>((zh?{unstaged:"改",staged:"暂",untracked:"新",conflicts:"冲"}:{unstaged:"M",staged:"S",untracked:"??",conflicts:"!"})[k])+n).join(" · ");
+ sec.count.title=groupsCounts.filter(x=>x[2]).map(([,name,n])=>name+" "+n).join(" · ");
+ let displayed=0;const availableGroups=groupsCounts.filter(x=>x[2]>0);
+ const allocations=Object.fromEntries(availableGroups.map(([k])=>[k,1]));
+ let slots=5-availableGroups.length;
+ while(slots>0){let advanced=false;for(const [k,,n] of availableGroups){if(slots<=0)break;if(allocations[k]<Math.min(n,result.groups?.[k]?.files?.length||0)){allocations[k]++;slots--;advanced=true;}}if(!advanced)break;}
+ for(const [k,name,n] of availableGroups){
+  sec.list.append(el("div","ovs-git-group",name+" "+n));
+  const files=Array.isArray(result.groups[k]?.files)?result.groups[k].files:[];
+  for(const file of files.slice(0,Math.min(allocations[k],5-displayed))){
+   const path=String(file.path||"");if(!path)continue;
+   const row=el("button","ovs-git-file");row.type="button";row.title=path;
+   const code=String(file.code||"?").slice(0,2),name=path.replaceAll("\\","/").split("/").pop()||path;
+   const text=el("span","ovs-git-name",name),badge=el("span","ovs-git-code",code);badge.dataset.code=code;
+   row.append(text,badge);row.addEventListener("click",()=>void openGitTool());sec.list.append(row);displayed++;
+  }
+ }
+ if(count>displayed)openLink(zh?"另有 "+(count-displayed)+" 项":"+"+(count-displayed)+" more");
+}
+async function refreshGitSummary(force=false){
+ if(disposed||document.hidden||!ui.expanded)return;
+ const sid=getActiveSessionId();
+ if(sid!==gitSession){gitSession=sid;gitResult=null;gitSignature=null;gitNextAt=0;gitGeneration++;renderGitSection();}
+ if(!sid||gitBusy||(!force&&Date.now()<gitNextAt))return;
+ const pd=window.piDesktop,channel=pd?.channels?.invoke?.pluginRendererCall;
+ if(!channel||typeof pd.invoke!=="function")return;
+ gitBusy=true;const generation=gitGeneration;gitNextAt=Date.now()+GIT_SUMMARY_MS;
+ try{
+  const raw=await pd.invoke(channel,GIT_PROVIDER,"gitSummary",{sessionId:sid});
+  if(disposed||!ui.expanded||generation!==gitGeneration||getActiveSessionId()!==sid)return;
+  if(raw?.ok===false)throw Error("Git summary unavailable");
+  const result=raw?.ok===true?raw.data:raw;
+  gitResult=result?.sessionId===sid&&["ready","unbound","unavailable"].includes(result.state)?result:{state:"unavailable",sessionId:sid};
+  renderGitSection();syncSections();
+ }catch{
+  if(!disposed&&generation===gitGeneration&&getActiveSessionId()===sid){gitResult={state:"unavailable",sessionId:sid};gitNextAt=Date.now()+30000;renderGitSection();syncSections();}
+ }finally{gitBusy=false;}
+}
+
 function renderAll() {
   renderStaticLabels();
   renderEntryBadge();
@@ -1366,6 +1455,7 @@ function renderAll() {
   }
   applySectionExpanded();
   renderSections();
+  renderGitSection();
   renderProgress();
   syncContextClone();
   syncOrbAnimation();
@@ -1684,6 +1774,7 @@ function syncSections() {
     todos: valid && data.todos.some(x => x.status === "in_progress" ||
       (data.progress.running && x.status === "pending")),
     tasks: valid && data.tasks.some(x => x.state === "running"),
+    git: !!sid && gitSession===sid && gitResult?.state==="ready" && gitCount(gitResult)>0,
   };
   const wasContext = expandedSections.context;
   for (const key of SECTION_KEYS) {
@@ -1702,7 +1793,7 @@ function savedOpenPreference() {
 function setManualOpen(open) {
   try { localStorage.setItem(OPEN_KEY, String(open)); } catch { /* ignore */ }
   setExpanded(open);
-  if (open) void refreshData();
+  if (open) { void refreshData(); void refreshGitSummary(true); }
 }
 function manualOpen() { setManualOpen(true); }
 function manualCollapse() { setManualOpen(false); }
@@ -2086,6 +2177,7 @@ export async function onLoad(api) {
   syncSections(); // 初始有运行中的任务 / 子智能体 / 审批时自动展开
 
   void refreshData();
+  void refreshGitSummary(true);
   refreshTimer = setInterval(() => {
     if (disposed || document.hidden) return;
     const interval = activityCount() > 0 ? REFRESH_MS : IDLE_REFRESH_MS;
@@ -2097,6 +2189,7 @@ export async function onLoad(api) {
     sampleFileChanges();
     syncSections();
     if (!ui.expanded) return;
+    void refreshGitSummary();
     renderProgress();
     maybeRefreshTaskOutput();
   }, TICK_MS);
@@ -2108,11 +2201,12 @@ export async function onUnload() {
 
 function onVisibility() {
   syncOrbAnimation();
-  if (!document.hidden) { renderAll(); void refreshData(); }
+  if (!document.hidden) { renderAll(); void refreshData(); void refreshGitSummary(true); }
 }
 
 function cleanup() {
   disposed = true;
+  gitGeneration++;gitSession=null;gitResult=null;gitSignature=null;gitNextAt=0;
   liveRun = null;
   fileSessionId = null; fileSignature = null; fileActiveUntil = 0;
   document.documentElement.removeAttribute("data-ovs-task-dock-ready");
