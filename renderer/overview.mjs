@@ -188,7 +188,10 @@ const CSS = `
 .ovs-count{margin-left:2px;color:var(--ds-text-muted,#8a8f98);font-size:11.5px;font-weight:500;font-variant-numeric:tabular-nums}
 .ovs-ticks{margin-left:auto;flex:0 0 auto;width:24px;height:11px;color:var(--ds-text-muted,#8a8f98);opacity:.45;background:repeating-linear-gradient(to bottom,currentColor 0 1px,transparent 1px 4px)}
 .ovs-sec-body{padding:0 4px 6px 10px;display:flex;flex-direction:column;gap:2px}
-.ovs-sec[data-open="false"] .ovs-sec-body,.ovs-sec[data-open="false"] .ovs-bar{display:none}
+.ovs-sec-content{display:grid;grid-template-rows:0fr;opacity:0;visibility:hidden;transition:grid-template-rows 220ms cubic-bezier(.2,.75,.25,1),opacity 180ms ease,visibility 0s linear 220ms}
+.ovs-sec[data-open="true"]>.ovs-sec-content{grid-template-rows:1fr;opacity:1;visibility:visible;transition-delay:0s}
+.ovs-sec-inner{min-height:0;overflow:hidden}
+.ovs-sec[data-open="false"]>.ovs-sec-content{pointer-events:none}
 .ovs-empty{color:var(--ds-text-muted,#8a8f98);font-size:12px;padding:2px 6px 6px}
 .ovs-item{display:flex;align-items:center;gap:8px;min-width:0;padding:5px 6px;border-radius:8px;font-size:12.5px;color:var(--ds-text-secondary,#b6bac2)}
 .ovs-item:hover{background:color-mix(in oklab,currentColor 6%,transparent)}
@@ -276,6 +279,7 @@ const CSS = `
 .session-context-toggle{display:none !important}
 html[data-ovs-task-dock-ready] .composer-dock .composer-stack [data-testid="task-dock"]{display:none !important}
 @media (prefers-reduced-motion: reduce){
+  .ovs-root .ovs-sec-content{transition:none!important}
   .ovs-root .ovs-card,.ovs-root .ovs-entry{transition:none!important;transform:none!important}
   .ovs-entry-dot,.ovs-item[data-state="running"] .ovs-dot,.ovs-dots[data-indeterminate="true"] i{animation:none}
 }
@@ -548,6 +552,20 @@ function elapsedMs() {
 
 // ── 构建 DOM ─────────────────────────────────────────────────────────────────
 
+function attachSectionContent(section, header, key, ...nodes) {
+  const content = el("div", "ovs-sec-content");
+  const inner = el("div", "ovs-sec-inner");
+  content.id = "ovs-section-" + key + "-body";
+  content.inert = true;
+  content.setAttribute("aria-hidden", "true");
+  header.setAttribute("aria-controls", content.id);
+  header.setAttribute("aria-expanded", "false");
+  inner.append(...nodes);
+  content.append(inner);
+  section.dataset.open = "false";
+  section.append(header, content);
+  return content;
+}
 function buildRoot() {
   root = el("div", "ovs-root");
   root.dataset.expanded = "false";
@@ -621,9 +639,9 @@ function buildRoot() {
     const wrap = el("div", "ovs-sec-body ovs-ctx-wrap");
     wrap.addEventListener("click", forwardCloneClick);
     wrap.addEventListener("keydown", forwardCloneKeydown);
-    sec.append(hbtn, wrap);
+    const content = attachSectionContent(sec, hbtn, "context", wrap);
     refs.contextSec = sec;
-    refs.contextHead = { hbtn, label };
+    refs.contextHead = { hbtn, label, content };
     refs.contextClone = wrap;
     body.append(sec);
   }
@@ -648,11 +666,11 @@ function buildRoot() {
       bar.hidden = true;
       const fill = el("i");
       bar.append(fill);
-      refs.sections[key] = { sec, hbtn, label, count, list, bar, barFill: fill };
-      sec.append(hbtn, bar, list);
+      const content = attachSectionContent(sec, hbtn, key, bar, list);
+      refs.sections[key] = { sec, hbtn, label, count, list, bar, barFill: fill, content };
     } else {
-      refs.sections[key] = { sec, hbtn, label, count, list };
-      sec.append(hbtn, list);
+      const content = attachSectionContent(sec, hbtn, key, list);
+      refs.sections[key] = { sec, hbtn, label, count, list, content };
     }
     body.append(sec);
   }
@@ -724,18 +742,28 @@ function toggleSection(key) {
   if (key === "context" && expandedSections.context) syncContextClone();
 }
 
+function applySectionState(section, header, content, open) {
+  const state = open ? "true" : "false";
+  if (section.dataset.open === state && header.getAttribute("aria-expanded") === state) return;
+  if (!open && content?.contains(document.activeElement)) header.focus({ preventScroll: true });
+  section.dataset.open = state;
+  header.setAttribute("aria-expanded", state);
+  if (content) {
+    content.inert = !open;
+    content.setAttribute("aria-hidden", open ? "false" : "true");
+  }
+}
+
 function applySectionExpanded() {
   for (const key of ["subagents", "todos", "tasks"]) {
     const sec = refs.sections?.[key];
     if (!sec) continue;
     const open = expandedSections[key] !== false;
-    sec.sec.dataset.open = open ? "true" : "false";
-    sec.hbtn.setAttribute("aria-expanded", open ? "true" : "false");
+    applySectionState(sec.sec, sec.hbtn, sec.content, open);
   }
   if (refs.contextSec && refs.contextHead) {
     const open = expandedSections.context !== false;
-    refs.contextSec.dataset.open = open ? "true" : "false";
-    refs.contextHead.hbtn.setAttribute("aria-expanded", open ? "true" : "false");
+    applySectionState(refs.contextSec, refs.contextHead.hbtn, refs.contextHead.content, open);
   }
 }
 

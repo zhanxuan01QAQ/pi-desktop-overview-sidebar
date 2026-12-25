@@ -3,7 +3,7 @@
 PI-Desktop 会话右上角的紧凑悬浮概览，默认宽 332px，支持拖动调整宽度、双击恢复默认宽度。
 
 - 插件 ID：`io.github.zhanxuan01qaq.overview-sidebar`
-- 当前版本：0.4.5
+- 当前版本：0.4.6
 - 仓库：https://github.com/zhanxuan01QAQ/pi-desktop-overview-sidebar
 - 仅需 `renderer.extension` 权限；无网络、文件读写或模型请求。
 
@@ -21,7 +21,7 @@ PI-Desktop 会话右上角的紧凑悬浮概览，默认宽 332px，支持拖动
 ## 使用
 
 在 PI-Desktop 插件管理中选择本地安装包：
-`dist/io.github.zhanxuan01qaq.overview-sidebar-0.4.5.piplug`。
+`dist/io.github.zhanxuan01qaq.overview-sidebar-0.4.6.piplug`。
 按需要安装独立文档预览及 Git Lens。审批使用原生会话界面。
 
 ## 验证
@@ -44,6 +44,8 @@ node tests/overview-ui.cjs
 `docs/overview.jpg`、`docs/overview-bottom.jpg`、`docs/overview-collapsed.jpg` 是早期布局示例，并非当前版本实际界面的截图。
 
 ## 版本记录
+
+- 0.4.6：概览内部栏目增加平滑高度过渡，支持快速反向与减少动画模式。
 
 - 0.4.5：整个窗口仅手动开关，内部栏目独立自动展开/折叠；去掉重复待办镜像；新增可重复的 UI 回归测试。
 - 0.4.4：跟随原生工作面板逐帧定位；去除重复文档入口，新增 Git Lens 入口。
