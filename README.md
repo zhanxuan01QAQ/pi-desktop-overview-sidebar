@@ -21,7 +21,7 @@ PI-Desktop 会话右上角的紧凑悬浮概览，默认宽 332px，支持拖动
 ## 使用
 
 在 PI-Desktop 插件管理中选择本地安装包：
-`dist/io.github.zhanxuan01qaq.overview-sidebar-0.4.7.piplug`。
+`dist/io.github.zhanxuan01qaq.overview-sidebar-0.4.8.piplug`。
 按需要安装独立文档预览及 Git Lens。审批使用原生会话界面。
 
 ## 验证
@@ -53,3 +53,5 @@ node tests/overview-ui.cjs
 - 0.4.3：优化开关动画，移除重复审批栏目。
 - 0.4.2：修复真实 IPC 返回结构及会话统计、原生快捷入口。
 - 0.4.1：恢复紧凑悬浮窗并减少空闲消耗。
+
+- 0.4.8：文件入口一律进入自建的文档阅读和文件树面板，不跳转原生文件管理器。

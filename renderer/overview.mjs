@@ -1593,20 +1593,17 @@ async function openInstalledPlugins() {
   if (installed && installed.getAttribute("aria-selected") !== "true") installed.click();
 }
 
-/**
- * 文档预览是独立插件 io.github.zhanxuan01qaq.document-preview：
- * 只派发 pi-document-preview:open 窗口事件（detail { path }），由它的渲染层打开自己的工作面板标签。
- * 若未检测到该插件，则退回宿主已有的工作面板「文档预览 / 文件」标签。
- */
-function openDocumentPreview(path = "") {
+/** Dedicated file browser / document reader, never the stock file manager. */
+async function openDocumentPreview(path = "") {
   const targetPath = String(path || "").trim();
-  const ready = !!document.documentElement?.hasAttribute(DOC_PREVIEW_READY_ATTR);
-  try {
-    window.dispatchEvent(new CustomEvent(DOC_PREVIEW_EVENT, { detail: { path: targetPath } }));
-  } catch {
-    // ignore
+  const deliver = () => window.dispatchEvent(new CustomEvent(DOC_PREVIEW_EVENT, { detail: { path: targetPath } }));
+  if (document.documentElement?.hasAttribute(DOC_PREVIEW_READY_ATTR)) {
+    deliver();
+    return;
   }
-  if (!ready) void openWorkTool("pi.file-manager/manager");
+  // Renderer extension may not yet be active. Open only its own native view.
+  await openWorkTool("io.github.zhanxuan01qaq.document-preview/document-preview");
+  if (targetPath && await waitNative("html[" + DOC_PREVIEW_READY_ATTR + "]", 700)) deliver();
 }
 
 async function runNavAction(key) {
@@ -1615,7 +1612,7 @@ async function runNavAction(key) {
   try {
     switch (key) {
       case "review": await openWorkTool("review"); break;
-      case "files": await openWorkTool("pi.file-manager/manager"); break;
+      case "files": await openDocumentPreview(""); break;
       case "git": await openGitTool(); break;
       case "browser": await openWorkTool("pi.browser/browser"); break;
       case "plugins": await openInstalledPlugins(); break;
