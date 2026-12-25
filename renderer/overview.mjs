@@ -82,6 +82,13 @@ const STRINGS = {
     subInterrupted: "已中断",
     todoCompleted: "已完成",
     todoPending: "待办",
+    todoInProgress: "进行中",
+    todoCancelled: "已取消",
+    stop: "停止",
+    stopping: "停止中",
+    taskOutputLoading: "加载输出…",
+    taskOutputEmpty: "暂无输出",
+    taskOutputError: "读取输出失败",
   },
   en: {
     title: "Overview",
@@ -118,6 +125,13 @@ const STRINGS = {
     subInterrupted: "Interrupted",
     todoCompleted: "Completed",
     todoPending: "Pending",
+    todoInProgress: "In progress",
+    todoCancelled: "Cancelled",
+    stop: "Stop",
+    stopping: "Stopping",
+    taskOutputLoading: "Loading output…",
+    taskOutputEmpty: "No output",
+    taskOutputError: "Failed to load output",
   },
 };
 
@@ -180,6 +194,31 @@ const CSS = `
 .ovs-resize:focus-visible{outline:none}
 .session-context-surface{display:none !important}
 .session-context-toggle{display:none !important}
+.composer-dock .composer-stack [data-testid="task-dock"]{display:none !important}
+.ovs-item-main{flex:1 1 auto;min-width:0;display:flex;flex-direction:column;gap:1px}
+.ovs-item-sub{font-size:11px;line-height:1.25;color:var(--ds-text-muted,#8a8f98);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ovs-item-actions{flex:0 0 auto;display:inline-flex;align-items:center;gap:4px}
+.ovs-row-btn{display:inline-flex;align-items:center;justify-content:center;height:20px;padding:0 7px;border:1px solid color-mix(in oklab,var(--ds-text-primary,#fff) 14%,transparent);border-radius:6px;background:transparent;color:var(--ds-text-secondary,#9da5b4);font:inherit;font-size:11px;line-height:1;cursor:pointer}
+.ovs-row-btn:hover{background:color-mix(in oklab,currentColor 10%,transparent);color:var(--ds-text-primary,#ececec)}
+.ovs-row-btn:focus-visible{outline:1px solid var(--ds-focus,#526fff);outline-offset:1px}
+.ovs-row-btn:disabled{opacity:.5;cursor:default}
+.ovs-bar{height:4px;margin:0 6px 6px 8px;border-radius:999px;background:color-mix(in oklab,var(--ds-text-primary,#fff) 9%,transparent);overflow:hidden}
+.ovs-bar>i{display:block;height:100%;border-radius:999px;background:#7fd88f;transition:width .25s ease}
+.ovs-item[data-state="in_progress"] .ovs-todo-box{border-color:#7ea6ff}
+.ovs-item[data-state="in_progress"] .ovs-todo-box::after{content:"";width:6px;height:6px;border-radius:999px;background:#7ea6ff}
+.ovs-item[data-state="in_progress"] .ovs-item-text{color:var(--ds-text-primary,#ececec);font-weight:500}
+.ovs-item[data-state="cancelled"] .ovs-todo-box{opacity:.45}
+.ovs-item[data-state="cancelled"] .ovs-item-text{color:var(--ds-text-muted,#8a8f98);text-decoration:line-through}
+.ovs-item[data-state="running"] .ovs-dot{animation:ovs-pulse 1.4s ease-in-out infinite}
+@keyframes ovs-pulse{0%,100%{opacity:1}50%{opacity:.4}}
+.ovs-task-item{flex-direction:column;align-items:stretch;padding:0}
+.ovs-task-item:hover{background:transparent}
+.ovs-task-row{display:flex;align-items:center;gap:8px;min-width:0;padding:5px 6px;border-radius:8px;cursor:pointer}
+.ovs-task-row:hover{background:color-mix(in oklab,currentColor 6%,transparent)}
+.ovs-task-row:focus-visible{outline:1px solid var(--ds-focus,#526fff);outline-offset:-1px}
+.ovs-task-row .ovs-nav-chevron{transition:transform .15s ease}
+.ovs-task-item[data-expanded="true"] .ovs-task-row .ovs-nav-chevron{transform:rotate(90deg)}
+.ovs-task-out{margin:0 6px 6px 15px;padding:8px 9px;max-height:160px;overflow:auto;overscroll-behavior:contain;border-radius:8px;background:color-mix(in oklab,#000 28%,transparent);color:var(--ds-text-secondary,#b6bac2);font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:11.5px;line-height:1.45;white-space:pre-wrap;word-break:break-word}
 .ovs-ctx-wrap{padding:0 2px 4px 4px}
 .ovs-ctx-wrap .session-context-body{padding:0 2px 2px 2px;overflow:visible;max-height:none;overscroll-behavior:auto}
 .ovs-sec.ovs-flash{animation:ovs-flash .9s ease-out}
@@ -200,8 +239,13 @@ let refreshingData = false;
 let layoutBusy = false;
 
 let collapsed = false;
-let expanded = { context: true, subagents: false, todos: false, tasks: false };
+let expanded = { context: true, subagents: true, todos: true, tasks: true };
 let customWidth = null;
+let openTaskId = null;
+let taskOut = { id: null, loading: false, error: false, text: "" };
+let taskOutBusy = false;
+const stoppingSubagents = new Set();
+const stoppingTasks = new Set();
 let data = {
   sessionId: null,
   subagents: [],
@@ -436,8 +480,18 @@ function buildRoot() {
       renderSections();
     });
     const list = el("div", "ovs-sec-body");
-    sec.append(hbtn, list);
-    refs.sections[key] = { sec, hbtn, label, count, list };
+    if (key === "todos") {
+      const bar = el("div", "ovs-bar");
+      bar.setAttribute("aria-hidden", "true");
+      bar.hidden = true;
+      const fill = el("i");
+      bar.append(fill);
+      refs.sections[key] = { sec, hbtn, label, count, list, bar, barFill: fill };
+      sec.append(hbtn, bar, list);
+    } else {
+      refs.sections[key] = { sec, hbtn, label, count, list };
+      sec.append(hbtn, list);
+    }
     body.append(sec);
   }
 
@@ -508,11 +562,13 @@ function renderSections() {
     refs.contextSec.dataset.open = expanded.context ? "true" : "false";
     refs.contextHead.hbtn.setAttribute("aria-expanded", expanded.context ? "true" : "false");
   }
+  refs.taskOutEl = null;
 
   // subagents
   {
     const sec = refs.sections.subagents;
     const list = data.subagents;
+    sec.sec.hidden = list.length === 0;
     sec.count.textContent = String(list.length);
     sec.hbtn.setAttribute("aria-expanded", expanded.subagents ? "true" : "false");
     sec.sec.dataset.open = expanded.subagents ? "true" : "false";
@@ -524,42 +580,85 @@ function renderSections() {
         const row = el("div", "ovs-item");
         row.dataset.state = status;
         const dot = el("span", "ovs-dot");
-        const text = el("span", "ovs-item-text", String(sub.agentName ?? sub.name ?? sub.delegationId ?? ""));
-        const meta = el("span", "ovs-item-meta", subagentStatusText(t, status));
-        row.append(dot, text, meta);
+        const main = el("span", "ovs-item-main");
+        const name = String(sub.agentName ?? sub.name ?? sub.delegationId ?? "");
+        main.append(el("span", "ovs-item-text", name));
+        const subParts = [subagentStatusText(t, status)];
+        if (sub.modelId) subParts.push(String(sub.modelId));
+        if (status === "running" && sub.activeTool) subParts.push(String(sub.activeTool));
+        const subline = el("span", "ovs-item-sub", subParts.filter(Boolean).join(" · "));
+        subline.title = subline.textContent;
+        main.append(subline);
+        const elMs = subagentElapsedMs(sub);
+        const meta = el("span", "ovs-item-meta", Number.isFinite(elMs) ? fmtElapsed(elMs) : "");
+        row.append(dot, main, meta);
+        if (status === "running" && sub.delegationId) {
+          const actions = el("span", "ovs-item-actions");
+          const stopping = stoppingSubagents.has(String(sub.delegationId));
+          const stopBtn = el("button", "ovs-row-btn", stopping ? t.stopping : t.stop);
+          stopBtn.type = "button";
+          stopBtn.disabled = stopping;
+          stopBtn.addEventListener("click", (ev) => {
+            ev.stopPropagation();
+            void stopSubagent(sub);
+          });
+          actions.append(stopBtn);
+          row.append(actions);
+        }
         sec.list.append(row);
       }
     }
   }
 
-  // todos
+  // todos (merged from host task dock, rendered in Overview style)
   {
     const sec = refs.sections.todos;
     const list = data.todos;
-    sec.count.textContent = String(list.length);
+    sec.sec.hidden = list.length === 0;
+    const done = list.filter((todo) => String(todo?.status ?? "") === "completed").length;
+    const cancelled = list.filter((todo) => String(todo?.status ?? "") === "cancelled").length;
+    const total = Math.max(0, list.length - cancelled);
+    sec.count.textContent = list.length ? `${Math.min(done, total)}/${total}` : "0";
+    if (sec.bar && sec.barFill) {
+      sec.bar.hidden = list.length === 0;
+      sec.barFill.style.width = total > 0 ? `${Math.round((done / total) * 100)}%` : "0%";
+    }
     sec.hbtn.setAttribute("aria-expanded", expanded.todos ? "true" : "false");
     sec.sec.dataset.open = expanded.todos ? "true" : "false";
     sec.list.textContent = "";
     if (expanded.todos) {
       if (!list.length) sec.list.append(el("div", "ovs-empty", t.empty));
-      for (const todo of list.slice(0, 30)) {
-        const done = String(todo.status ?? "") === "completed";
+      for (const todo of list.slice(0, 40)) {
+        const status = String(todo.status ?? "");
+        const state =
+          status === "completed"
+            ? "completed"
+            : status === "in_progress"
+              ? "in_progress"
+              : status === "cancelled"
+                ? "cancelled"
+                : "pending";
         const row = el("div", "ovs-item");
-        row.dataset.state = done ? "completed" : "pending";
+        row.dataset.state = state;
         const box = el("span", "ovs-todo-box");
-        box.innerHTML =
-          '<svg viewBox="0 0 12 12" width="9" height="9" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.2 6.3l2.5 2.5 5-5.6"/></svg>';
+        if (state === "completed") {
+          box.innerHTML =
+            '<svg viewBox="0 0 12 12" width="9" height="9" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.2 6.3l2.5 2.5 5-5.6"/></svg>';
+        }
         const text = el("span", "ovs-item-text", String(todo.content ?? todo.text ?? todo.title ?? ""));
         row.append(box, text);
+        const metaText = state === "in_progress" ? t.todoInProgress : state === "cancelled" ? t.todoCancelled : "";
+        if (metaText) row.append(el("span", "ovs-item-meta", metaText));
         sec.list.append(row);
       }
     }
   }
 
-  // background tasks
+  // background tasks (merged from host task dock, rendered in Overview style)
   {
     const sec = refs.sections.tasks;
     const list = data.tasks;
+    sec.sec.hidden = list.length === 0;
     sec.count.textContent = String(list.length);
     sec.hbtn.setAttribute("aria-expanded", expanded.tasks ? "true" : "false");
     sec.sec.dataset.open = expanded.tasks ? "true" : "false";
@@ -568,17 +667,181 @@ function renderSections() {
       if (!list.length) sec.list.append(el("div", "ovs-empty", t.empty));
       for (const task of list.slice(0, 30)) {
         const state = String(task.state ?? "");
-        const row = el("div", "ovs-item");
-        row.dataset.state = state;
+        const taskId = String(task.id ?? "");
+        const isOpen = openTaskId !== null && openTaskId === taskId;
+        const wrap = el("div", "ovs-item ovs-task-item");
+        wrap.dataset.state = state;
+        wrap.dataset.expanded = isOpen ? "true" : "false";
+        const row = el("div", "ovs-task-row");
+        row.setAttribute("role", "button");
+        row.tabIndex = 0;
+        row.setAttribute("aria-expanded", isOpen ? "true" : "false");
         const dot = el("span", "ovs-dot");
+        const main = el("span", "ovs-item-main");
         const cmd = String(task.command ?? "").replace(/\s+/g, " ").trim();
         const text = el("span", "ovs-item-text", cmd);
         text.title = cmd;
-        const meta = el("span", "ovs-item-meta", taskStatusText(t, task));
-        row.append(dot, text, meta);
-        sec.list.append(row);
+        main.append(text, el("span", "ovs-item-sub", taskStatusText(t, task)));
+        const metaMs = Number(task.elapsedMs);
+        const meta = el("span", "ovs-item-meta", Number.isFinite(metaMs) ? fmtElapsed(metaMs) : "");
+        const chev = el("span", "ovs-nav-chevron");
+        chev.innerHTML = ICON.chevron;
+        row.append(dot, main, meta, chev);
+        if (state === "running" && taskId) {
+          const actions = el("span", "ovs-item-actions");
+          const stopping = stoppingTasks.has(taskId);
+          const stopBtn = el("button", "ovs-row-btn", stopping ? t.stopping : t.stop);
+          stopBtn.type = "button";
+          stopBtn.disabled = stopping;
+          stopBtn.addEventListener("click", (ev) => {
+            ev.stopPropagation();
+            void stopTask(task);
+          });
+          actions.append(stopBtn);
+          row.append(actions);
+        }
+        const toggle = () => {
+          if (!taskId) return;
+          if (openTaskId === taskId) {
+            openTaskId = null;
+            taskOut = { id: null, loading: false, error: false, text: "" };
+            renderSections();
+            return;
+          }
+          openTaskId = taskId;
+          taskOut = { id: taskId, loading: true, error: false, text: "" };
+          renderSections();
+          void loadTaskOutput(taskId);
+        };
+        row.addEventListener("click", toggle);
+        row.addEventListener("keydown", (ev) => {
+          if (ev.target !== row) return;
+          if (ev.key === "Enter" || ev.key === " ") {
+            ev.preventDefault();
+            toggle();
+          }
+        });
+        wrap.append(row);
+        if (isOpen) {
+          const pre = el("pre", "ovs-task-out");
+          pre.setAttribute("role", "log");
+          pre.dataset.taskOut = taskId;
+          pre.textContent = taskOutputPlaceholder(t);
+          refs.taskOutEl = pre;
+          wrap.append(pre);
+        }
+        sec.list.append(wrap);
       }
     }
+  }
+}
+
+function subagentElapsedMs(sub) {
+  const start = Number(sub?.startedAt);
+  if (!Number.isFinite(start) || start <= 0) return NaN;
+  const status = String(sub?.status ?? "");
+  let end;
+  if (sub?.completedAt !== undefined && sub?.completedAt !== null) {
+    const raw = Number(sub.completedAt);
+    end = Number.isFinite(raw) && raw > 0 ? raw : NaN;
+  } else if (status === "running") {
+    end = Date.now();
+  }
+  if (!Number.isFinite(end) || end < start) return NaN;
+  return end - start;
+}
+
+function taskOutputPlaceholder(t) {
+  if (taskOut.loading) return t.taskOutputLoading;
+  if (taskOut.error) return t.taskOutputError;
+  return taskOut.text || t.taskOutputEmpty;
+}
+
+function normalizeTaskOutput(res) {
+  let text = "";
+  if (typeof res === "string") {
+    text = res;
+  } else if (res && typeof res === "object") {
+    const stdout = typeof res.stdout === "string" ? res.stdout : "";
+    const stderr = typeof res.stderr === "string" ? res.stderr : "";
+    text = [stdout, stderr].filter(Boolean).join(stdout && stderr ? "\n" : "");
+    if (!text && typeof res.output === "string") text = res.output;
+  }
+  if (text.length > 20000) text = `…\n${text.slice(-20000)}`;
+  return text;
+}
+
+function updateTaskOutputEl() {
+  if (disposed) return;
+  const outEl = refs.taskOutEl;
+  if (outEl && outEl.isConnected) {
+    const atBottom = outEl.scrollHeight - outEl.scrollTop - outEl.clientHeight <= 24;
+    outEl.textContent = taskOutputPlaceholder(s());
+    if (atBottom) outEl.scrollTop = outEl.scrollHeight;
+  } else if (openTaskId !== null) {
+    renderSections();
+  }
+}
+
+async function loadTaskOutput(id) {
+  if (disposed || taskOutBusy) return;
+  taskOutBusy = true;
+  try {
+    const res = await bridgeInvoke("backgroundTasksOutput", { id });
+    if (disposed || openTaskId !== id) return;
+    taskOut = { id, loading: false, error: false, text: normalizeTaskOutput(res) };
+    updateTaskOutputEl();
+  } catch {
+    if (disposed || openTaskId !== id) return;
+    taskOut = { id, loading: false, error: true, text: "" };
+    updateTaskOutputEl();
+  } finally {
+    taskOutBusy = false;
+  }
+}
+
+function maybeRefreshTaskOutput() {
+  if (openTaskId === null || taskOutBusy) return;
+  const task = data.tasks.find((x) => String(x?.id ?? "") === openTaskId);
+  if (task && String(task.state ?? "") === "running") void loadTaskOutput(openTaskId);
+}
+
+async function stopSubagent(sub) {
+  const id = String(sub?.delegationId ?? "");
+  const sid = data.sessionId;
+  if (!id || !sid || stoppingSubagents.has(id)) return;
+  stoppingSubagents.add(id);
+  renderSections();
+  try {
+    await bridgeInvoke("agentStopSubagents", { sessionId: sid, delegationIds: [id] });
+  } catch {
+    // ignore
+  } finally {
+    setTimeout(() => {
+      stoppingSubagents.delete(id);
+      if (disposed) return;
+      renderSections();
+      void refreshData();
+    }, 600);
+  }
+}
+
+async function stopTask(task) {
+  const id = String(task?.id ?? "");
+  if (!id || stoppingTasks.has(id)) return;
+  stoppingTasks.add(id);
+  renderSections();
+  try {
+    await bridgeInvoke("backgroundTasksStop", { id });
+  } catch {
+    // ignore
+  } finally {
+    setTimeout(() => {
+      stoppingTasks.delete(id);
+      if (disposed) return;
+      renderSections();
+      void refreshData();
+    }, 600);
   }
 }
 
@@ -601,12 +864,12 @@ function subagentStatusText(t, status) {
 
 function taskStatusText(t, task) {
   const state = String(task.state ?? "");
+  const code = typeof task.exitCode === "number" ? task.exitCode : null;
+  const codeSuffix = code !== null ? ` · ${t.exitCode(code)}` : "";
   if (state === "running") return t.taskRunning;
-  if (state === "failed") return t.taskFailed;
-  if (state === "stopped") return t.taskStopped;
-  const code = task.exitCode;
-  if (typeof code === "number" && code !== 0) return `${t.taskExited} · ${t.exitCode(code)}`;
-  if (typeof code === "number") return `${t.taskExited} · ${t.exitCode(code)}`;
+  if (state === "failed") return `${t.taskFailed}${codeSuffix}`;
+  if (state === "stopped") return `${t.taskStopped}${codeSuffix}`;
+  if (code !== null) return `${t.taskExited} · ${t.exitCode(code)}`;
   return state === "exited" ? t.taskExited : state;
 }
 
@@ -1044,6 +1307,19 @@ async function refreshData() {
     data.hasMessages = messages.length > 0;
     data.running = running;
 
+    if (openTaskId !== null && !tasks.some((x) => String(x?.id ?? "") === openTaskId)) {
+      openTaskId = null;
+      taskOut = { id: null, loading: false, error: false, text: "" };
+    }
+    for (const id of [...stoppingSubagents]) {
+      if (!subagents.some((x) => String(x?.delegationId ?? "") === id)) stoppingSubagents.delete(id);
+    }
+    for (const id of [...stoppingTasks]) {
+      if (!tasks.some((x) => String(x?.id ?? "") === id && String(x?.state ?? "") === "running")) {
+        stoppingTasks.delete(id);
+      }
+    }
+
     renderAll();
     scheduleLayout();
   } finally {
@@ -1091,6 +1367,7 @@ export async function onLoad() {
     if (disposed) return;
     renderProgress();
     syncContextClone();
+    maybeRefreshTaskOutput();
     scheduleLayout();
   }, TICK_MS);
   layoutTimer = null;
@@ -1140,6 +1417,12 @@ function cleanup() {
   endResizeDrag();
   if (refs.contextClone) refs.contextClone.removeEventListener("click", forwardCloneClick);
   lastCtxHtml = null;
+  openTaskId = null;
+  taskOut = { id: null, loading: false, error: false, text: "" };
+  taskOutBusy = false;
+  stoppingSubagents.clear();
+  stoppingTasks.clear();
+  refs.taskOutEl = null;
   if (root) {
     root.remove();
     root = null;
