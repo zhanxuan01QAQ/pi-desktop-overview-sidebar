@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "io.github.zhanxuan01qaq.overview-sidebar",
   "name": "会话概览",
-  "version": "0.4.4",
+  "version": "0.4.5",
   "main": "main.js",
   "author": "zhanxuan01QAQ",
   "license": "MIT",
@@ -32,7 +32,7 @@
     "审批",
     "会话上下文"
   ],
-  "description": "PI-Desktop 聊天区右上角的紧凑概览悬浮窗，包含审查、文件、Git、浏览器、插件快捷入口，以及会话上下文、子智能体、待办、后台任务与实时运行状态。默认折叠，运行或新文件变更时平滑展开，空闲时自动收起；手动打开可保持展开。审批保留原生会话处理。",
+  "description": "PI-Desktop 聊天区的概览悬浮窗；整个窗口仅手动展开、折叠并记住状态，内部会话上下文、子智能体、待办、后台任务随实时活动独立展开折叠。保留原生审查、文件、Git、浏览器、插件入口。",
   "safetyNotes": "仅 renderer.extension 权限。通过 PI 本地接口读取会话、子智能体、待办和后台任务信息；仅在用户点击停止时执行停止。读取原生文件变更摘要，不读写文件、不访问网络、不发起模型请求、不查询审批。自动展开折叠只改显示，卸载时清理注入界面与监听。",
   "renderer": "renderer/overview.mjs",
   "permissions": [
@@ -41,14 +41,14 @@
   "i18n": {
     "en": {
       "name": "Session Overview",
-      "description": "Compact 332px floating overview in PI-Desktop's chat area, with native Review / Files / Git / Browser / Plugins shortcuts, session context, subagents, todos, background tasks and real-time progress. Collapsed by default; smoothly expands for live activity or newly observed native file changes and collapses when idle. Manual open stays open; manual collapse suppresses current activity. Approvals remain in native chat. Document preview is an independent plugin.",
+      "description": "Compact PI-Desktop floating overview with manual, persistent visibility. Context, subagents, todos and background tasks individually expand only during current activity and collapse when idle; manual per-section overrides last for the current activity phase. Native Review, Files, Git Lens, Browser and Plugins entries.",
       "safetyNotes": "Only renderer.extension permission. Reads local session, subagent, todo and task data via PI's local bridge; forwards native shortcuts and sanitized context clicks. Stop actions occur only on user clicks. Uses native file-change summaries, not the filesystem. No approvals polling, no file reads/writes, network, provider secrets or model requests. Native task dock is hidden only when replacement data is available. CSS transition uses opacity and transform; auto collapse never stops work. On unload injected UI and listeners are removed."
     },
     "zh-CN": {
       "name": "会话概览",
-      "description": "PI-Desktop 聊天区右上角的紧凑概览悬浮窗，包含审查、文件、Git、浏览器、插件快捷入口，以及会话上下文、子智能体、待办、后台任务与实时运行状态。默认折叠，运行或新文件变更时平滑展开，空闲时自动收起；手动打开可保持展开。审批保留原生会话处理。",
+      "description": "PI-Desktop 聊天区的概览悬浮窗；整个窗口仅手动展开、折叠并记住状态，内部会话上下文、子智能体、待办、后台任务随实时活动独立展开折叠。保留原生审查、文件、Git、浏览器、插件入口。",
       "safetyNotes": "仅 renderer.extension 权限。通过 PI 本地接口读取会话、子智能体、待办和后台任务信息；仅在用户点击停止时执行停止。读取原生文件变更摘要，不读写文件、不访问网络、不发起模型请求、不查询审批。自动展开折叠只改显示，卸载时清理注入界面与监听。"
     }
   },
-  "changelog": "0.4.4: track native WorkPanel geometry with ResizeObserver through each layout frame; remove standalone Docs shortcut, preserve document preview forwarding, add exact native Git Lens entry and reuse existing tabs.\\n0.4.3: reversible compositor-friendly overview transition, idle collapse after real activity, remove redundant approvals polling and UI.\n0.4.2: fix real PI IPC envelopes and session ID; current-turn tool stats; exact native navigation and installed-plugin tab; remove unsupported terminal shortcut.\\n0.4.1: fixed persistent footer and horizontal diff counts; suspend rendering while folded and reduce idle polling.\n0.4.0 — 概览恢复为聊天区右上角的非模态悬浮窗：以原版概览窗为视觉基准（默认宽 332px，可拖拽调宽 300–420px，双击恢复 332px），不再是 WorkPanel 视图；manifest 移除 views / ui.view / fs / rendererActions / rendererCallMethods，主进程仅保留 onLoad / onUnload 空实现；删除 views/task-overview.* 与 ovsTasks.* 通道。新增自动展开 / 折叠状态机（auto / manual-open / manual-collapsed）：有运行中的后台任务、子智能体或待处理审批时自动展开，全部结束后延迟 3 秒折叠为「概览」入口 + 运行数量徽标（待审批时警示色）；手动展开保持打开，手动折叠抑制当前活动反复弹出，活动归零后恢复自动。审批 / 运行中 / 失败项优先展示，已完成项折叠为摘要、按需展开历史；保留原版快捷入口、会话上下文镜像（先映射后清洗）与底部粒子球 + 点阵实时状态。文档预览继续由独立插件 io.github.zhanxuan01qaq.document-preview 提供，通过窗口事件 pi-document-preview:open 解耦协作。\n0.3.0 — 任务总览 WorkPanel 视图与主进程快照 / 命令队列；文档预览拆分为独立插件（0.4.0 起任务总览视图取消，回到悬浮概览）。\n0.2.0 — 内置文档预览（0.3.0 起迁移到独立插件）；Canvas 粒子球 + 点阵进度。\n0.1.4 — 合并聊天框上方任务停靠条；0.1.3 — 合并宿主会话上下文卡片；0.1.2 — 拖拽调宽；0.1.1 — 补齐 i18n；0.1.0 — 首个版本。"
+  "changelog": "0.4.5: whole overview is manual and remembers its setting; internal context, subagents, todos and tasks auto fold independently by live activity; manual section overrides reset on the next activity phase. Idle polling stays slow even with overview open.\n0.4.4: track native WorkPanel geometry with ResizeObserver through each layout frame; remove standalone Docs shortcut, preserve document preview forwarding, add exact native Git Lens entry and reuse existing tabs.\\n0.4.3: reversible compositor-friendly overview transition, idle collapse after real activity, remove redundant approvals polling and UI.\n0.4.2: fix real PI IPC envelopes and session ID; current-turn tool stats; exact native navigation and installed-plugin tab; remove unsupported terminal shortcut.\\n0.4.1: fixed persistent footer and horizontal diff counts; suspend rendering while folded and reduce idle polling.\n0.4.0 — 概览恢复为聊天区右上角的非模态悬浮窗：以原版概览窗为视觉基准（默认宽 332px，可拖拽调宽 300–420px，双击恢复 332px），不再是 WorkPanel 视图；manifest 移除 views / ui.view / fs / rendererActions / rendererCallMethods，主进程仅保留 onLoad / onUnload 空实现；删除 views/task-overview.* 与 ovsTasks.* 通道。新增自动展开 / 折叠状态机（auto / manual-open / manual-collapsed）：有运行中的后台任务、子智能体或待处理审批时自动展开，全部结束后延迟 3 秒折叠为「概览」入口 + 运行数量徽标（待审批时警示色）；手动展开保持打开，手动折叠抑制当前活动反复弹出，活动归零后恢复自动。审批 / 运行中 / 失败项优先展示，已完成项折叠为摘要、按需展开历史；保留原版快捷入口、会话上下文镜像（先映射后清洗）与底部粒子球 + 点阵实时状态。文档预览继续由独立插件 io.github.zhanxuan01qaq.document-preview 提供，通过窗口事件 pi-document-preview:open 解耦协作。\n0.3.0 — 任务总览 WorkPanel 视图与主进程快照 / 命令队列；文档预览拆分为独立插件（0.4.0 起任务总览视图取消，回到悬浮概览）。\n0.2.0 — 内置文档预览（0.3.0 起迁移到独立插件）；Canvas 粒子球 + 点阵进度。\n0.1.4 — 合并聊天框上方任务停靠条；0.1.3 — 合并宿主会话上下文卡片；0.1.2 — 拖拽调宽；0.1.1 — 补齐 i18n；0.1.0 — 首个版本。"
 }

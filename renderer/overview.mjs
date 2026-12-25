@@ -1,36 +1,15 @@
-/**
- * 会话概览侧栏 — 渲染层模块（v0.4.0 悬浮概览版）
- *
- * 以原版 v0.2.0 概览悬浮窗为视觉基准，在聊天区右上角注入一个非模态「概览」悬浮窗：
- *  - 快捷入口：审查 / 文档 / 文件 / 终端 / 浏览器 / 插件
- *  - 会话上下文（镜像宿主「会话上下文」卡片内容，点击转发给宿主原控件；文档行交给独立文档预览插件）
- *  - 审批（权限请求 / 需要回答 / 计划待审批，只读展示，在对话中处理）
- *  - 子智能体、待办、后台任务（可展开输出、可停止；已完成项折叠为摘要，按需展开历史）
- *  - 底部实时任务状态（Canvas 粒子球 + 点阵进度条 + 工具调用 / 用时 / 当前工具）
- *
- * 自动展开 / 折叠：
- *  - 有运行中的后台任务、运行中的子智能体或待处理审批时自动展开；
- *  - 所有任务 / 审批结束后延迟 3 秒自动折叠，只保留「概览」入口与运行数量徽标；
- *  - 用户手动打开后保持手动展开，即使没有任务也保持打开，直到用户主动折叠；
- *  - 用户主动折叠后，当前仍有活动时不会被任务状态更新反复弹出，等活动全部结束后恢复自动模式。
- *  所有自动行为只改变 UI：不停止任务、不发模型请求。
- *
- * 文档预览已是独立插件 io.github.zhanxuan01qaq.document-preview：
- *  - 本模块点击「文档」快捷入口或上下文里的文档行时，只派发窗口事件
- *    `pi-document-preview:open`（detail 为 { path }），由文档预览插件自己的渲染层打开它的工作面板标签；
- *  - 概览悬浮窗的展开/折叠状态与文档预览完全解耦；
- *  - 本插件不读写文件、不申请 fs 权限、不联网、不触碰供应商密钥。
- */
+/** PI-Desktop floating overview: manual persistent window visibility, independent activity-driven sections, local host data only. */
 
 const STYLE_ATTR = "data-ovs-style";
 const WIDTH_KEY = "pi.overviewSidebar.width";
+const OPEN_KEY = "pi.overviewSidebar.open";
 const DEFAULT_WIDTH = 332;
 const MIN_WIDTH = 300;
 const MAX_WIDTH = 420;
 const REFRESH_MS = 2000;
 const IDLE_REFRESH_MS = 10000;
 const TICK_MS = 1000;
-const AUTO_COLLAPSE_DELAY = 3000;
+const SECTION_EDIT_GRACE = 3000;
 const DOC_PREVIEW_EVENT = "pi-document-preview:open";
 const DOC_PREVIEW_READY_ATTR = "data-pi-document-preview-ready";
 const CLICKABLE_SEL =
@@ -209,7 +188,7 @@ const CSS = `
 .ovs-count{margin-left:2px;color:var(--ds-text-muted,#8a8f98);font-size:11.5px;font-weight:500;font-variant-numeric:tabular-nums}
 .ovs-ticks{margin-left:auto;flex:0 0 auto;width:24px;height:11px;color:var(--ds-text-muted,#8a8f98);opacity:.45;background:repeating-linear-gradient(to bottom,currentColor 0 1px,transparent 1px 4px)}
 .ovs-sec-body{padding:0 4px 6px 10px;display:flex;flex-direction:column;gap:2px}
-.ovs-sec[data-open="false"] .ovs-sec-body{display:none}
+.ovs-sec[data-open="false"] .ovs-sec-body,.ovs-sec[data-open="false"] .ovs-bar{display:none}
 .ovs-empty{color:var(--ds-text-muted,#8a8f98);font-size:12px;padding:2px 6px 6px}
 .ovs-item{display:flex;align-items:center;gap:8px;min-width:0;padding:5px 6px;border-radius:8px;font-size:12.5px;color:var(--ds-text-secondary,#b6bac2)}
 .ovs-item:hover{background:color-mix(in oklab,currentColor 6%,transparent)}
@@ -326,13 +305,12 @@ let fileSessionId = null;
 let fileSignature = null;
 let fileActiveUntil = 0;
 
-const ui = {
-  expanded: false,
-  mode: "auto", // auto | manual-open | manual-collapsed
-  collapseTimer: 0,
-};
-
-const expandedSections = { context: true, subagents: true, todos: true, tasks: true };
+const ui = { expanded: false };
+const SECTION_KEYS = ["context", "subagents", "todos", "tasks"];
+const expandedSections = Object.fromEntries(SECTION_KEYS.map(key => [key, false]));
+const sectionControls = Object.fromEntries(SECTION_KEYS.map(key => [key, { active: false, override: null }]));
+let sectionSessionId = null;
+let sectionDataSessionId = null;
 const historyOpen = { subagents: false, tasks: false };
 
 const data = {
@@ -739,8 +717,11 @@ function buildRoot() {
 }
 
 function toggleSection(key) {
-  expandedSections[key] = !expandedSections[key];
+  if (!sectionControls[key]) return;
+  sectionControls[key].override = !expandedSections[key];
+  expandedSections[key] = sectionControls[key].override;
   applySectionExpanded();
+  if (key === "context" && expandedSections.context) syncContextClone();
 }
 
 function applySectionExpanded() {
@@ -1410,19 +1391,18 @@ function docPathFromContextRow(row) {
 }
 
 function syncContextClone() {
-  if (disposed || !ui.expanded || document.hidden || !refs.contextSec || !refs.contextClone) return;
+  if (disposed || !ui.expanded || !expandedSections.context || document.hidden || !refs.contextSec || !refs.contextClone) return;
   const hostBody = document.querySelector(".session-context-surface .session-context-body");
   if (!hostBody) {
     pruneCtx(null);
-    refs.contextSec.hidden = true;
-    if (lastCtxHtml !== null) {
-      lastCtxHtml = null;
-      refs.contextClone.textContent = "";
-    }
+    refs.contextSec.hidden = false;
+    lastCtxHtml = null;
+    refs.contextClone.textContent = "";
+    refs.contextClone.append(el("div", "ovs-empty", s().empty));
     return;
   }
   refs.contextSec.hidden = false;
-  const html = hostBody.innerHTML;
+  const html = String(data.available.todos) + "|" + hostBody.innerHTML;
   if (html === lastCtxHtml && refs.contextClone.firstElementChild) return;
   lastCtxHtml = html;
   pruneCtx(hostBody);
@@ -1471,6 +1451,8 @@ function syncContextClone() {
       }
     }
   }
+  // The dedicated Todos section already shows this exact native checklist.
+  if (data.available.todos) for (const duplicate of clone.querySelectorAll(".session-context-todos")) duplicate.remove();
   clone.removeAttribute("id");
   clone.classList.add("ovs-ctx-clone");
   refs.contextClone.textContent = "";
@@ -1604,13 +1586,6 @@ async function runNavAction(key) {
 
 // ── 自动展开 / 折叠状态机 ───────────────────────────────────────────────────
 
-function clearCollapseTimer() {
-  if (ui.collapseTimer) {
-    clearTimeout(ui.collapseTimer);
-    ui.collapseTimer = 0;
-  }
-}
-
 function setExpanded(expanded) {
   if (!root || !card || !entry) return;
   const next = !!expanded;
@@ -1646,59 +1621,55 @@ function sampleFileChanges() {
     const row = count.closest(".session-context-inline-row, li") || count.parentElement;
     return [row?.getAttribute("title") || row?.textContent?.slice(0, 300), count.textContent].join("|");
   }).sort().join("\n");
-  if (fileSignature !== null && changes && changes !== fileSignature) fileActiveUntil = Date.now() + 750;
+  if (fileSignature !== null && changes && changes !== fileSignature) fileActiveUntil = Date.now() + SECTION_EDIT_GRACE;
   fileSignature = changes;
 }
 
-function syncAuto() {
+// Only internal sections react to live activity. A manual override is
+// respected throughout the current activity phase, then reset on the next phase.
+function resetSections() {
+  for (const key of SECTION_KEYS) {
+    sectionControls[key].active = false;
+    sectionControls[key].override = null;
+    expandedSections[key] = false;
+  }
+}
+function syncSections() {
   if (disposed) return;
-  const activity = activityCount();
-  if (ui.mode === "manual-open") {
-    clearCollapseTimer();
-    if (!ui.expanded) setExpanded(true);
-    return;
+  const sid = getActiveSessionId();
+  if (sid !== sectionSessionId) {
+    sectionSessionId = sid;
+    resetSections();
   }
-  if (ui.mode === "manual-collapsed") {
-    clearCollapseTimer();
-    if (activity === 0) {
-      // 当前活动已结束：解除手动抑制，下次出现新活动时可自动展开
-      ui.mode = "auto";
-    } else if (ui.expanded) {
-      setExpanded(false);
-    }
-    return;
+  const valid = !!sid && sectionDataSessionId === sid;
+  const active = {
+    context: !!sid && fileSessionId === sid && Date.now() < fileActiveUntil,
+    subagents: valid && data.subagents.some(x => x.status === "running"),
+    todos: valid && data.todos.some(x => x.status === "in_progress" ||
+      (data.progress.running && x.status === "pending")),
+    tasks: valid && data.tasks.some(x => x.state === "running"),
+  };
+  const wasContext = expandedSections.context;
+  for (const key of SECTION_KEYS) {
+    const state = sectionControls[key];
+    const now = !!active[key];
+    if (now !== state.active) { state.active = now; state.override = null; }
+    expandedSections[key] = state.override ?? now;
   }
-  // auto 模式
-  if (activity > 0) {
-    clearCollapseTimer();
-    if (!ui.expanded) setExpanded(true);
-    return;
-  }
-  if (!ui.expanded) {
-    clearCollapseTimer();
-    return;
-  }
-  // 所有任务 / 审批结束：延迟 3 秒自动折叠（仅 auto 模式且仍无活动时）
-  if (!ui.collapseTimer) {
-    ui.collapseTimer = setTimeout(() => {
-      ui.collapseTimer = 0;
-      if (disposed || ui.mode !== "auto" || activityCount() > 0) return;
-      setExpanded(false);
-    }, AUTO_COLLAPSE_DELAY);
-  }
+  applySectionExpanded();
+  if (!wasContext && expandedSections.context && ui.expanded) syncContextClone();
 }
 
-function manualOpen() {
-  ui.mode = "manual-open";
-  clearCollapseTimer();
-  setExpanded(true);
+function savedOpenPreference() {
+  try { return localStorage.getItem(OPEN_KEY) !== "false"; } catch { return true; }
 }
-
-function manualCollapse() {
-  ui.mode = activityCount() > 0 ? "manual-collapsed" : "auto";
-  clearCollapseTimer();
-  setExpanded(false);
+function setManualOpen(open) {
+  try { localStorage.setItem(OPEN_KEY, String(open)); } catch { /* ignore */ }
+  setExpanded(open);
+  if (open) void refreshData();
 }
+function manualOpen() { setManualOpen(true); }
+function manualCollapse() { setManualOpen(false); }
 
 // ── 定位与宽度 ───────────────────────────────────────────────────────────────
 
@@ -1898,12 +1869,13 @@ async function refreshData() {
       data.available = { subagents: false, todos: false, tasks: false };
       document.documentElement.removeAttribute("data-ovs-task-dock-ready");
       data.sessionId = sessionId;
+      sectionDataSessionId = null;
       data.subagents = [];
       data.todos = [];
       data.tasks = [];
       data.progress = { running: false, hasMessages: false, toolCalls: 0, firstTs: null, lastTs: null, elapsedMs: null, currentTool: "" };
       renderAll();
-      syncAuto();
+      syncSections();
       return;
     }
     data.bridgeOk = true;
@@ -1977,6 +1949,7 @@ async function refreshData() {
     data.subagents = subagents;
     data.todos = todos;
     data.tasks = tasks;
+    sectionDataSessionId = sessionId;
     data.progress = {
       running,
       hasMessages: messages.length > 0,
@@ -2004,9 +1977,9 @@ async function refreshData() {
       }
     }
 
-    renderAll();
     sampleFileChanges();
-    syncAuto();
+    syncSections();
+    renderAll();
   } finally {
     refreshingData = false;
   }
@@ -2043,8 +2016,8 @@ export async function onLoad(api) {
   lastLocale = "";
   lastCtxHtml = null;
   ui.expanded = false;
-  ui.mode = "auto";
-  ui.collapseTimer = 0;
+  sectionSessionId = null; sectionDataSessionId = null;
+  resetSections();
 
   styleEl = document.createElement("style");
   styleEl.setAttribute(STYLE_ATTR, "");
@@ -2073,20 +2046,20 @@ export async function onLoad(api) {
 
   renderStaticLabels();
   renderAll();
-  setExpanded(false);
-  syncAuto(); // 初始有运行中的任务 / 子智能体 / 审批时自动展开
+  setExpanded(savedOpenPreference());
+  syncSections(); // 初始有运行中的任务 / 子智能体 / 审批时自动展开
 
   void refreshData();
   refreshTimer = setInterval(() => {
     if (disposed || document.hidden) return;
-    const interval = ui.expanded || activityCount() > 0 ? REFRESH_MS : IDLE_REFRESH_MS;
+    const interval = activityCount() > 0 ? REFRESH_MS : IDLE_REFRESH_MS;
     if (Date.now() - lastRefreshAt >= interval) void refreshData();
   }, REFRESH_MS);
   tickTimer = setInterval(() => {
     if (disposed || document.hidden) return;
     layout();
     sampleFileChanges();
-    syncAuto();
+    syncSections();
     if (!ui.expanded) return;
     renderProgress();
     maybeRefreshTaskOutput();
@@ -2107,7 +2080,7 @@ function cleanup() {
   liveRun = null;
   fileSessionId = null; fileSignature = null; fileActiveUntil = 0;
   document.documentElement.removeAttribute("data-ovs-task-dock-ready");
-  clearCollapseTimer();
+  sectionSessionId = null; sectionDataSessionId = null; resetSections();
   if (refreshTimer) {
     clearInterval(refreshTimer);
     refreshTimer = null;
@@ -2161,7 +2134,6 @@ function cleanup() {
   entry = null;
   refs = {};
   ui.expanded = false;
-  ui.mode = "auto";
   if (styleEl) {
     styleEl.remove();
     styleEl = null;
