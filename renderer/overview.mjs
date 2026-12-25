@@ -59,6 +59,7 @@ const STRINGS = {
     browser: "浏览器",
     plugins: "插件",
     subagents: "子智能体",
+    context: "会话上下文",
     todos: "待办",
     tasks: "后台任务",
     progress: "任务进度",
@@ -94,6 +95,7 @@ const STRINGS = {
     browser: "Browser",
     plugins: "Plugins",
     subagents: "Subagents",
+    context: "Session context",
     todos: "Todos",
     tasks: "Background tasks",
     progress: "Progress",
@@ -176,6 +178,12 @@ const CSS = `
 .ovs-card:hover .ovs-resize::after,.ovs-resize:hover::after,.ovs-resize:focus-visible::after{opacity:1}
 .ovs-resize:hover{background:linear-gradient(to right,color-mix(in oklab,var(--ds-text-primary,#fff) 7%,transparent),transparent)}
 .ovs-resize:focus-visible{outline:none}
+.session-context-surface{display:none !important}
+.session-context-toggle{display:none !important}
+.ovs-ctx-wrap{padding:0 2px 4px 4px}
+.ovs-ctx-wrap .session-context-body{padding:0 2px 2px 2px;overflow:visible;max-height:none;overscroll-behavior:auto}
+.ovs-sec.ovs-flash{animation:ovs-flash .9s ease-out}
+@keyframes ovs-flash{0%{background:color-mix(in oklab,#526fff 22%,transparent)}100%{background:transparent}}
 `;
 
 let disposed = true;
@@ -192,7 +200,7 @@ let refreshingData = false;
 let layoutBusy = false;
 
 let collapsed = false;
-let expanded = { subagents: false, todos: false, tasks: false };
+let expanded = { context: true, subagents: false, todos: false, tasks: false };
 let customWidth = null;
 let data = {
   sessionId: null,
@@ -386,6 +394,30 @@ function buildRoot() {
   }
   body.append(refs.nav);
 
+  // context section: mirrors host's .session-context-surface content
+  {
+    const sec = el("section", "ovs-sec ovs-sec-context");
+    sec.dataset.key = "context";
+    const hbtn = el("button", "ovs-sec-head");
+    hbtn.type = "button";
+    hbtn.setAttribute("aria-expanded", "true");
+    const label = el("span", "ovs-sec-label");
+    const ticks = el("span", "ovs-ticks");
+    ticks.setAttribute("aria-hidden", "true");
+    hbtn.append(label, ticks);
+    hbtn.addEventListener("click", () => {
+      expanded.context = !expanded.context;
+      renderSections();
+    });
+    const wrap = el("div", "ovs-sec-body ovs-ctx-wrap");
+    wrap.addEventListener("click", forwardCloneClick);
+    sec.append(hbtn, wrap);
+    refs.contextSec = sec;
+    refs.contextHead = { hbtn, label };
+    refs.contextClone = wrap;
+    body.append(sec);
+  }
+
   // sections: subagents / todos / tasks
   refs.sections = {};
   for (const key of ["subagents", "todos", "tasks"]) {
@@ -467,10 +499,15 @@ function renderStaticLabels() {
   refs.sections.subagents.label.textContent = t.subagents;
   refs.sections.todos.label.textContent = t.todos;
   refs.sections.tasks.label.textContent = t.tasks;
+  refs.contextHead.label.textContent = t.context;
 }
 
 function renderSections() {
   const t = s();
+  if (refs.contextSec) {
+    refs.contextSec.dataset.open = expanded.context ? "true" : "false";
+    refs.contextHead.hbtn.setAttribute("aria-expanded", expanded.context ? "true" : "false");
+  }
 
   // subagents
   {
@@ -602,6 +639,7 @@ function renderAll() {
   renderStaticLabels();
   renderSections();
   renderProgress();
+  syncContextClone();
 }
 
 // ── 定位（贴在聊天区右侧，避让会话上下文与输入框） ─────────────────────────────
@@ -747,6 +785,88 @@ function onResizeKeyDown(ev) {
   scheduleLayout();
 }
 
+let lastCtxHtml = null;
+
+function syncContextClone() {
+  if (disposed || !refs.contextSec || !refs.contextClone) return;
+  const hostBody = document.querySelector(".session-context-surface .session-context-body");
+  if (!hostBody) {
+    refs.contextSec.hidden = true;
+    if (lastCtxHtml !== null) {
+      lastCtxHtml = null;
+      refs.contextClone.textContent = "";
+    }
+    return;
+  }
+  refs.contextSec.hidden = false;
+  const html = hostBody.innerHTML;
+  if (html === lastCtxHtml && refs.contextClone.firstChild) return;
+  lastCtxHtml = html;
+  const clone = hostBody.cloneNode(true);
+  clone.classList.add("ovs-ctx-clone");
+  clone.removeAttribute("id");
+  for (const n of clone.querySelectorAll("[id]")) n.removeAttribute("id");
+  for (const n of clone.querySelectorAll("[aria-controls],[aria-labelledby],[aria-describedby]")) {
+    n.removeAttribute("aria-controls");
+    n.removeAttribute("aria-labelledby");
+    n.removeAttribute("aria-describedby");
+  }
+  refs.contextClone.textContent = "";
+  refs.contextClone.append(clone);
+}
+
+function forwardCloneClick(ev) {
+  const target = ev.target instanceof Element
+    ? ev.target.closest("button,[role='button'],[role='menuitem'],[role='menuitemradio'],a,[data-action],summary")
+    : null;
+  if (!target) return;
+  const clone = refs.contextClone?.firstElementChild;
+  if (!clone || !clone.contains(target)) return;
+  const hostBody = document.querySelector(".session-context-surface .session-context-body");
+  if (!hostBody) return;
+  const path = [];
+  let node = target;
+  while (node && node !== clone) {
+    const parent = node.parentNode;
+    if (!parent) return;
+    path.push(Array.prototype.indexOf.call(parent.childNodes, node));
+    node = parent;
+  }
+  let orig = hostBody;
+  for (let i = path.length - 1; i >= 0; i--) {
+    orig = orig.childNodes[path[i]];
+    if (!orig) return;
+  }
+  ev.preventDefault();
+  ev.stopPropagation();
+  if (typeof orig.click === "function") orig.click();
+  else orig.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+  setTimeout(() => syncContextClone(), 60);
+}
+
+function focusContextSection() {
+  if (!refs.contextSec || refs.contextSec.hidden) {
+    flashContextCard();
+    return;
+  }
+  if (!expanded.context) {
+    expanded.context = true;
+    renderSections();
+  }
+  try {
+    refs.contextSec.classList.remove("ovs-flash");
+    void refs.contextSec.offsetWidth;
+    refs.contextSec.classList.add("ovs-flash");
+  } catch {
+    // ignore
+  }
+  try {
+    refs.contextSec.scrollIntoView({ block: "nearest" });
+  } catch {
+    // ignore
+  }
+}
+
 function findWorkTab(re) {
   const tabs = [...document.querySelectorAll(".work-panel-tab-button")];
   return (
@@ -814,7 +934,7 @@ function runNavAction(key) {
   switch (key) {
     case "review": {
       openWorkTool(/审查|review|changes?|更改|diff/i);
-      setTimeout(() => flashContextCard(), 200);
+      setTimeout(() => focusContextSection(), 200);
       break;
     }
     case "files":
@@ -970,6 +1090,7 @@ export async function onLoad() {
   tickTimer = setInterval(() => {
     if (disposed) return;
     renderProgress();
+    syncContextClone();
     scheduleLayout();
   }, TICK_MS);
   layoutTimer = null;
@@ -1017,6 +1138,8 @@ function cleanup() {
     refs.resize.removeEventListener("keydown", onResizeKeyDown);
   }
   endResizeDrag();
+  if (refs.contextClone) refs.contextClone.removeEventListener("click", forwardCloneClick);
+  lastCtxHtml = null;
   if (root) {
     root.remove();
     root = null;
