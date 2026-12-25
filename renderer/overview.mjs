@@ -1565,6 +1565,17 @@ async function openWorkTool(id) {
   }
 }
 
+async function openGitTool() {
+  const preferred = "io.github.zhanxuan01qaq.gitlens-multirepo/git";
+  // Ask the native host only when clicked, not by periodic polling.
+  const views = await bridgeInvoke("pluginViews").catch(() => null);
+  if (Array.isArray(views) && views.some(view => view?.ref === preferred)) {
+    await openWorkTool(preferred);
+    return;
+  }
+  await openWorkTool("pi.gitlens/git");
+}
+
 async function openInstalledPlugins() {
   let installed = document.querySelector("#plugins-tab-installed");
   if (installed) { if (installed.getAttribute("aria-selected") !== "true") installed.click(); return; }
@@ -1605,7 +1616,7 @@ async function runNavAction(key) {
     switch (key) {
       case "review": await openWorkTool("review"); break;
       case "files": await openWorkTool("pi.file-manager/manager"); break;
-      case "git": await openWorkTool("pi.gitlens/git"); break;
+      case "git": await openGitTool(); break;
       case "browser": await openWorkTool("pi.browser/browser"); break;
       case "plugins": await openInstalledPlugins(); break;
     }
