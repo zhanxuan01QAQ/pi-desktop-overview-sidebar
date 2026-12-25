@@ -1,0 +1,898 @@
+/**
+ * 会话概览侧栏 — 渲染层模块
+ *
+ * 参考 Codex / agy-powertools 的右侧「概览」侧栏：在聊天区右侧注入一张独立卡片，
+ * 聚合当前会话的：
+ *   - 快捷入口：审查 / 文件 / 终端 / 浏览器 / 插件
+ *   - 子智能体（window.piDesktop.invoke → subagentsList）
+ *   - 待办（todosGet）
+ *   - 后台任务（backgroundTasksList，按当前会话过滤）
+ *   - 任务进度（sessionGet：状态 / 工具调用次数 / 用时）
+ *
+ * 会话 id 来自 DOM：`.session-pane[data-visible="true"]` 的 data-session-pane 属性。
+ * 只读：不联网、不读写文件、不触碰供应商密钥，只模拟点击宿主已有的按钮。
+ */
+
+const STYLE_ATTR = "data-ovs-style";
+const STORAGE_KEY = "pi.overviewSidebar.collapsed";
+const REFRESH_MS = 2000;
+const TICK_MS = 1000;
+
+const ICON = {
+  review:
+    '<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="2" width="10" height="12" rx="2"/><path d="M5.4 6h5.2M5.4 8.4h5.2M5.4 10.8h3"/></svg>',
+  file:
+    '<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 2h5l3 3v9H4z"/><path d="M9 2v3h3"/></svg>',
+  terminal:
+    '<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="3" width="12" height="10" rx="2"/><path d="M5 6.5l2 1.5-2 1.5M8.5 10h2.5"/></svg>',
+  browser:
+    '<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="8" r="5.6"/><path d="M2.6 8h10.8M8 2.4c1.7 1.7 1.7 9.5 0 11.2M8 2.4c-1.7 1.7-1.7 9.5 0 11.2"/></svg>',
+  plugins:
+    '<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 2.6a1.6 1.6 0 0 1 3.2 0V3.6h2.4a.8.8 0 0 1 .8.8v2.4h1a1.6 1.6 0 0 1 0 3.2h-1v2.4a.8.8 0 0 1-.8.8H3.6a.8.8 0 0 1-.8-.8V3.4a.8.8 0 0 1 .8-.8H6z"/></svg>',
+  check:
+    '<svg viewBox="0 0 36 36" width="34" height="34" fill="none" aria-hidden="true"><circle cx="18" cy="18" r="15" stroke="currentColor" stroke-width="1.2" stroke-dasharray="2.4 3" opacity=".55"/><path d="M12 18.4l4 4 8-8.8" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  spinner:
+    '<svg viewBox="0 0 36 36" width="34" height="34" fill="none" aria-hidden="true"><circle cx="18" cy="18" r="15" stroke="currentColor" stroke-width="1.2" stroke-dasharray="2.4 3" opacity=".55"/><circle cx="18" cy="18" r="11" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-dasharray="18 52"/></svg>',
+  idle:
+    '<svg viewBox="0 0 36 36" width="34" height="34" fill="none" aria-hidden="true"><circle cx="18" cy="18" r="15" stroke="currentColor" stroke-width="1.2" stroke-dasharray="2.4 3" opacity=".55"/><circle cx="18" cy="18" r="2.4" fill="currentColor" opacity=".6"/></svg>',
+  chevron:
+    '<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3.5L10.5 8 6 12.5"/></svg>',
+  collapse:
+    '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9.5 3.5L5 8l4.5 4.5"/></svg>',
+  restore:
+    '<svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 4h4M2.5 8h4M2.5 12h4"/><path d="M8.5 8l3-3M8.5 8l3 3"/></svg>',
+};
+
+const STRINGS = {
+  zh: {
+    title: "概览",
+    collapse: "收起概览",
+    restore: "展开概览",
+    review: "审查",
+    files: "文件",
+    terminal: "终端",
+    browser: "浏览器",
+    plugins: "插件",
+    subagents: "子智能体",
+    todos: "待办",
+    tasks: "后台任务",
+    progress: "任务进度",
+    running: "进行中",
+    done: "已完成",
+    idle: "待命中",
+    toolCalls: (n) => `工具调用 ${n}`,
+    elapsed: (t) => `用时 ${t}`,
+    empty: "暂无",
+    noSession: "暂无活动会话",
+    taskRunning: "运行中",
+    taskExited: "已退出",
+    taskFailed: "失败",
+    taskStopped: "已停止",
+    exitCode: (c) => `退出码 ${c}`,
+    subRunning: "运行中",
+    subCompleted: "已完成",
+    subFailed: "失败",
+    subCancelled: "已取消",
+    subInterrupted: "已中断",
+    todoCompleted: "已完成",
+    todoPending: "待办",
+  },
+  en: {
+    title: "Overview",
+    collapse: "Collapse overview",
+    restore: "Expand overview",
+    review: "Review",
+    files: "Files",
+    terminal: "Terminal",
+    browser: "Browser",
+    plugins: "Plugins",
+    subagents: "Subagents",
+    todos: "Todos",
+    tasks: "Background tasks",
+    progress: "Progress",
+    running: "Working",
+    done: "Completed",
+    idle: "Idle",
+    toolCalls: (n) => `Tool calls ${n}`,
+    elapsed: (t) => `Elapsed ${t}`,
+    empty: "None",
+    noSession: "No active session",
+    taskRunning: "Running",
+    taskExited: "Exited",
+    taskFailed: "Failed",
+    taskStopped: "Stopped",
+    exitCode: (c) => `exit ${c}`,
+    subRunning: "Running",
+    subCompleted: "Completed",
+    subFailed: "Failed",
+    subCancelled: "Cancelled",
+    subInterrupted: "Interrupted",
+    todoCompleted: "Completed",
+    todoPending: "Pending",
+  },
+};
+
+const CSS = `
+.ovs-root{position:fixed;z-index:8;display:flex;flex-direction:column;pointer-events:none;font-family:inherit;color:var(--ds-text-primary,#ececec)}
+.ovs-card{pointer-events:auto;display:flex;flex-direction:column;min-height:0;max-height:100%;box-sizing:border-box;background:var(--ds-bg-elevated-opaque,#1f2022);border:1px solid color-mix(in oklab,var(--ds-text-primary,#fff) 9%,transparent);border-radius:16px;box-shadow:0 12px 32px rgba(0,0,0,.38);overflow:hidden}
+.ovs-head{display:flex;align-items:center;gap:8px;padding:11px 10px 4px 15px;flex:0 0 auto}
+.ovs-title{font-size:13px;font-weight:600;letter-spacing:.2px;color:var(--ds-text-primary,#ececec)}
+.ovs-head-actions{margin-left:auto;display:inline-flex;align-items:center;gap:2px}
+.ovs-icon-btn{display:inline-flex;align-items:center;justify-content:center;width:24px;height:24px;padding:0;border:0;border-radius:7px;background:transparent;color:var(--ds-text-muted,#8a8f98);cursor:pointer}
+.ovs-icon-btn:hover{background:color-mix(in oklab,currentColor 12%,transparent);color:var(--ds-text-primary,#ececec)}
+.ovs-icon-btn:focus-visible{outline:1px solid var(--ds-focus,#526fff);outline-offset:1px}
+.ovs-body{min-height:0;overflow-y:auto;overscroll-behavior:contain;padding:0 0 4px;scrollbar-gutter:stable}
+.ovs-nav{padding:4px 6px 6px;display:flex;flex-direction:column;gap:1px}
+.ovs-nav-row{display:flex;align-items:center;gap:10px;width:100%;padding:8px 10px;border:0;border-radius:10px;background:transparent;color:var(--ds-text-primary,#ececec);font:inherit;font-size:13px;line-height:1.2;text-align:left;cursor:pointer}
+.ovs-nav-row:hover{background:color-mix(in oklab,currentColor 8%,transparent)}
+.ovs-nav-row:focus-visible{outline:1px solid var(--ds-focus,#526fff);outline-offset:-1px}
+.ovs-nav-icon{display:inline-flex;color:var(--ds-text-secondary,#9da5b4);flex:0 0 auto}
+.ovs-nav-label{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ovs-nav-chevron{display:inline-flex;color:var(--ds-text-muted,#7d828c);flex:0 0 auto;opacity:.8}
+.ovs-sec{border-top:1px solid color-mix(in oklab,var(--ds-text-primary,#fff) 8%,transparent);padding:4px 6px 2px}
+.ovs-sec-head{display:flex;align-items:center;gap:6px;width:100%;padding:8px 9px;border:0;border-radius:9px;background:transparent;color:var(--ds-text-primary,#ececec);font:inherit;font-size:13px;font-weight:500;line-height:1.2;text-align:left;cursor:pointer}
+.ovs-sec-head:hover{background:color-mix(in oklab,currentColor 6%,transparent)}
+.ovs-sec-head:focus-visible{outline:1px solid var(--ds-focus,#526fff);outline-offset:-1px}
+.ovs-sec-label{flex:0 0 auto}
+.ovs-count{margin-left:2px;color:var(--ds-text-muted,#8a8f98);font-size:11.5px;font-weight:500;font-variant-numeric:tabular-nums}
+.ovs-ticks{margin-left:auto;flex:0 0 auto;width:24px;height:11px;color:var(--ds-text-muted,#8a8f98);opacity:.45;background:repeating-linear-gradient(to bottom,currentColor 0 1px,transparent 1px 4px)}
+.ovs-sec-body{padding:0 4px 6px 10px;display:flex;flex-direction:column;gap:2px}
+.ovs-sec[data-open="false"] .ovs-sec-body{display:none}
+.ovs-empty{color:var(--ds-text-muted,#8a8f98);font-size:12px;padding:2px 6px 6px}
+.ovs-item{display:flex;align-items:center;gap:8px;min-width:0;padding:5px 6px;border-radius:8px;font-size:12.5px;color:var(--ds-text-secondary,#b6bac2)}
+.ovs-item:hover{background:color-mix(in oklab,currentColor 6%,transparent)}
+.ovs-dot{width:7px;height:7px;border-radius:999px;flex:0 0 auto;background:var(--ds-text-muted,#6b7280)}
+.ovs-item[data-state="running"] .ovs-dot{background:#7fd88f;box-shadow:0 0 0 2px color-mix(in oklab,#7fd88f 25%,transparent)}
+.ovs-item[data-state="failed"] .ovs-dot{background:#f87171}
+.ovs-item[data-state="completed"] .ovs-dot{background:#7fd88f}
+.ovs-item-text{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ovs-item-meta{flex:0 0 auto;color:var(--ds-text-muted,#8a8f98);font-size:11.5px;font-variant-numeric:tabular-nums;white-space:nowrap}
+.ovs-todo-box{width:14px;height:14px;border-radius:999px;border:1.3px solid var(--ds-text-muted,#7d828c);flex:0 0 auto;display:inline-flex;align-items:center;justify-content:center;color:transparent}
+.ovs-item[data-state="completed"] .ovs-todo-box{border-color:#7fd88f;background:#7fd88f;color:#15171a}
+.ovs-item[data-state="completed"] .ovs-item-text{color:var(--ds-text-muted,#8a8f98);text-decoration:line-through}
+.ovs-progress{padding:4px 4px 6px 4px}
+.ovs-progress-main{display:flex;align-items:center;gap:11px;padding:8px 8px 6px}
+.ovs-progress-icon{display:inline-flex;color:var(--ds-text-primary,#ececec);flex:0 0 auto}
+.ovs-progress-icon[data-state="running"]{color:#7fd88f;animation:ovs-spin 1.2s linear infinite}
+.ovs-progress-icon[data-state="idle"]{color:var(--ds-text-muted,#8a8f98)}
+@keyframes ovs-spin{to{transform:rotate(360deg)}}
+.ovs-progress-state{font-size:15px;font-weight:600;letter-spacing:.1px}
+.ovs-progress-foot{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:2px 8px 2px;color:var(--ds-text-secondary,#9da5b4);font-size:12px;font-variant-numeric:tabular-nums}
+.ovs-progress-tools{display:inline-flex;align-items:center;gap:4px}
+.ovs-progress-tools .ovs-nav-chevron{width:11px;height:11px}
+.ovs-nosession{color:var(--ds-text-muted,#8a8f98);font-size:12px;padding:2px 9px 8px}
+.ovs-restore{pointer-events:auto;display:inline-flex;align-items:center;justify-content:center;width:36px;height:36px;padding:0;border:1px solid color-mix(in oklab,var(--ds-text-primary,#fff) 10%,transparent);border-radius:12px;background:var(--ds-bg-elevated-opaque,#1f2022);color:var(--ds-text-secondary,#9da5b4);cursor:pointer;box-shadow:0 8px 22px rgba(0,0,0,.35)}
+.ovs-restore:hover{color:var(--ds-text-primary,#ececec)}
+.ovs-restore:focus-visible{outline:1px solid var(--ds-focus,#526fff);outline-offset:1px}
+`;
+
+let disposed = true;
+let styleEl = null;
+let root = null;
+let card = null;
+let refs = {};
+let refreshTimer = null;
+let tickTimer = null;
+let layoutTimer = null;
+let raf = 0;
+let unsubEvents = [];
+let refreshingData = false;
+let layoutBusy = false;
+
+let collapsed = false;
+let expanded = { subagents: false, todos: false, tasks: false };
+let data = {
+  sessionId: null,
+  subagents: [],
+  todos: [],
+  tasks: [],
+  toolCalls: 0,
+  firstTs: null,
+  lastTs: null,
+  running: false,
+  hasMessages: false,
+  bridgeOk: false,
+};
+
+// ── 文案 / 小工具 ─────────────────────────────────────────────────────────────
+
+function pickLocale() {
+  const lang = String(document.documentElement?.lang ?? "").toLowerCase();
+  if (lang.startsWith("zh")) return STRINGS.zh;
+  const nav = String(navigator?.language ?? "").toLowerCase();
+  return nav.startsWith("zh") ? STRINGS.zh : STRINGS.en;
+}
+
+function s() {
+  return pickLocale();
+}
+
+function el(tag, className, text) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined && text !== null) node.textContent = String(text);
+  return node;
+}
+
+function loadCollapsed() {
+  try {
+    return localStorage.getItem(STORAGE_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+function saveCollapsed(value) {
+  try {
+    localStorage.setItem(STORAGE_KEY, value ? "1" : "0");
+  } catch {
+    // ignore
+  }
+}
+
+function getActiveSessionId() {
+  const pane = document.querySelector('.session-pane[data-visible="true"]');
+  const id = pane?.getAttribute("data-session-pane");
+  return id && id.trim() ? id.trim() : null;
+}
+
+function bridgeInvoke(key, payload) {
+  const pd = window.piDesktop;
+  if (!pd || typeof pd.invoke !== "function") return Promise.reject(new Error("bridge unavailable"));
+  const channel = pd.channels?.invoke?.[key] ?? key;
+  return pd.invoke(channel, payload ?? {});
+}
+
+function bridgeOn(key, handler) {
+  const pd = window.piDesktop;
+  if (!pd || typeof pd.on !== "function") return null;
+  const channel = pd.channels?.event?.[key] ?? key;
+  try {
+    const off = pd.on(channel, handler);
+    return typeof off === "function" ? off : null;
+  } catch {
+    return null;
+  }
+}
+
+function fmtPct() {
+  return "";
+}
+
+function fmtElapsed(ms) {
+  if (!Number.isFinite(ms) || ms < 0) return "—";
+  const total = Math.floor(ms / 1000);
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const sec = total % 60;
+  const two = (n) => String(n).padStart(2, "0");
+  return h > 0 ? `${h}:${two(m)}:${two(sec)}` : `${two(m)}:${two(sec)}`;
+}
+
+function tsOf(msg) {
+  if (!msg || typeof msg !== "object") return null;
+  for (const key of ["createdAt", "timestamp", "time", "ts", "at"]) {
+    const v = msg[key];
+    if (typeof v === "number" && Number.isFinite(v)) return v > 1e12 ? v : v * 1000;
+    if (typeof v === "string" && v.trim()) {
+      const p = Date.parse(v);
+      if (Number.isFinite(p)) return p;
+    }
+  }
+  return null;
+}
+
+function countToolCalls(messages) {
+  let n = 0;
+  for (const m of messages) {
+    if (!m || typeof m !== "object") continue;
+    const role = String(m.role ?? m.type ?? "").toLowerCase();
+    if (role === "tool" || role === "toolresult" || role === "tool_result") n++;
+    if (Array.isArray(m.content)) {
+      for (const block of m.content) {
+        const t = String(block?.type ?? "").toLowerCase();
+        if (t === "tool_use" || t === "tool_result" || t === "tool-call" || t === "toolcall") n++;
+      }
+    }
+  }
+  return n;
+}
+
+// ── 构建 DOM ─────────────────────────────────────────────────────────────────
+
+function buildRoot() {
+  root = el("div", "ovs-root");
+  card = el("div", "ovs-card");
+  card.setAttribute("role", "complementary");
+  root.append(card);
+
+  // header
+  const head = el("div", "ovs-head");
+  refs.title = el("span", "ovs-title");
+  const actions = el("div", "ovs-head-actions");
+  refs.collapseBtn = el("button", "ovs-icon-btn ovs-collapse-btn");
+  refs.collapseBtn.type = "button";
+  refs.collapseBtn.innerHTML = ICON.collapse;
+  refs.collapseBtn.addEventListener("click", () => setCollapsed(true));
+  actions.append(refs.collapseBtn);
+  head.append(refs.title, actions);
+  card.append(head);
+
+  const body = el("div", "ovs-body");
+  card.append(body);
+
+  // nav
+  refs.nav = el("div", "ovs-nav");
+  refs.navButtons = {};
+  const navDefs = [
+    ["review", "review", true],
+    ["files", "file", false],
+    ["terminal", "terminal", false],
+    ["browser", "browser", false],
+    ["plugins", "plugins", true],
+  ];
+  for (const [key, iconKey] of navDefs) {
+    const btn = el("button", "ovs-nav-row");
+    btn.type = "button";
+    btn.dataset.nav = key;
+    const icon = el("span", "ovs-nav-icon");
+    icon.innerHTML = ICON[iconKey];
+    const label = el("span", "ovs-nav-label");
+    const chev = el("span", "ovs-nav-chevron");
+    chev.innerHTML = ICON.chevron;
+    btn.append(icon, label, chev);
+    btn.addEventListener("click", () => runNavAction(key));
+    refs.navButtons[key] = { btn, label };
+    refs.nav.append(btn);
+  }
+  body.append(refs.nav);
+
+  // sections: subagents / todos / tasks
+  refs.sections = {};
+  for (const key of ["subagents", "todos", "tasks"]) {
+    const sec = el("section", "ovs-sec");
+    sec.dataset.key = key;
+    const hbtn = el("button", "ovs-sec-head");
+    hbtn.type = "button";
+    hbtn.setAttribute("aria-expanded", "false");
+    const label = el("span", "ovs-sec-label");
+    const count = el("span", "ovs-count");
+    const ticks = el("span", "ovs-ticks");
+    ticks.setAttribute("aria-hidden", "true");
+    hbtn.append(label, count, ticks);
+    hbtn.addEventListener("click", () => {
+      expanded[key] = !expanded[key];
+      renderSections();
+    });
+    const list = el("div", "ovs-sec-body");
+    sec.append(hbtn, list);
+    refs.sections[key] = { sec, hbtn, label, count, list };
+    body.append(sec);
+  }
+
+  // progress section
+  const psec = el("section", "ovs-sec");
+  psec.dataset.key = "progress";
+  const pbody = el("div", "ovs-progress");
+  const pmain = el("div", "ovs-progress-main");
+  const picon = el("span", "ovs-progress-icon");
+  const pstate = el("span", "ovs-progress-state");
+  pmain.append(picon, pstate);
+  const pfoot = el("div", "ovs-progress-foot");
+  const ptools = el("span", "ovs-progress-tools");
+  const ptime = el("span", "ovs-progress-time");
+  pfoot.append(ptools, ptime);
+  pbody.append(pmain, pfoot);
+  psec.append(pbody);
+  body.append(psec);
+  refs.progress = { sec: psec, icon: picon, state: pstate, tools: ptools, time: ptime };
+
+  // no-session note
+  refs.noSession = el("div", "ovs-nosession");
+  body.append(refs.noSession);
+
+  // restore button (shown when collapsed)
+  refs.restoreBtn = el("button", "ovs-restore");
+  refs.restoreBtn.type = "button";
+  refs.restoreBtn.innerHTML = ICON.restore;
+  refs.restoreBtn.addEventListener("click", () => setCollapsed(false));
+  root.append(refs.restoreBtn);
+}
+
+function setCollapsed(value) {
+  collapsed = !!value;
+  saveCollapsed(collapsed);
+  applyCollapsed();
+  scheduleLayout();
+}
+
+function applyCollapsed() {
+  if (!root) return;
+  root.toggleAttribute("data-collapsed", collapsed);
+  card.style.display = collapsed ? "none" : "";
+  refs.restoreBtn.style.display = collapsed ? "" : "none";
+}
+
+function renderStaticLabels() {
+  const t = s();
+  refs.title.textContent = t.title;
+  refs.collapseBtn.setAttribute("aria-label", t.collapse);
+  refs.collapseBtn.title = t.collapse;
+  refs.restoreBtn.setAttribute("aria-label", t.restore);
+  refs.restoreBtn.title = t.restore;
+  for (const key of ["review", "files", "terminal", "browser", "plugins"]) {
+    refs.navButtons[key].label.textContent = t[key];
+  }
+  refs.sections.subagents.label.textContent = t.subagents;
+  refs.sections.todos.label.textContent = t.todos;
+  refs.sections.tasks.label.textContent = t.tasks;
+}
+
+function renderSections() {
+  const t = s();
+
+  // subagents
+  {
+    const sec = refs.sections.subagents;
+    const list = data.subagents;
+    sec.count.textContent = String(list.length);
+    sec.hbtn.setAttribute("aria-expanded", expanded.subagents ? "true" : "false");
+    sec.sec.dataset.open = expanded.subagents ? "true" : "false";
+    sec.list.textContent = "";
+    if (expanded.subagents) {
+      if (!list.length) sec.list.append(el("div", "ovs-empty", t.empty));
+      for (const sub of list.slice(0, 30)) {
+        const status = String(sub.status ?? "");
+        const row = el("div", "ovs-item");
+        row.dataset.state = status;
+        const dot = el("span", "ovs-dot");
+        const text = el("span", "ovs-item-text", String(sub.agentName ?? sub.name ?? sub.delegationId ?? ""));
+        const meta = el("span", "ovs-item-meta", subagentStatusText(t, status));
+        row.append(dot, text, meta);
+        sec.list.append(row);
+      }
+    }
+  }
+
+  // todos
+  {
+    const sec = refs.sections.todos;
+    const list = data.todos;
+    sec.count.textContent = String(list.length);
+    sec.hbtn.setAttribute("aria-expanded", expanded.todos ? "true" : "false");
+    sec.sec.dataset.open = expanded.todos ? "true" : "false";
+    sec.list.textContent = "";
+    if (expanded.todos) {
+      if (!list.length) sec.list.append(el("div", "ovs-empty", t.empty));
+      for (const todo of list.slice(0, 30)) {
+        const done = String(todo.status ?? "") === "completed";
+        const row = el("div", "ovs-item");
+        row.dataset.state = done ? "completed" : "pending";
+        const box = el("span", "ovs-todo-box");
+        box.innerHTML =
+          '<svg viewBox="0 0 12 12" width="9" height="9" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.2 6.3l2.5 2.5 5-5.6"/></svg>';
+        const text = el("span", "ovs-item-text", String(todo.content ?? todo.text ?? todo.title ?? ""));
+        row.append(box, text);
+        sec.list.append(row);
+      }
+    }
+  }
+
+  // background tasks
+  {
+    const sec = refs.sections.tasks;
+    const list = data.tasks;
+    sec.count.textContent = String(list.length);
+    sec.hbtn.setAttribute("aria-expanded", expanded.tasks ? "true" : "false");
+    sec.sec.dataset.open = expanded.tasks ? "true" : "false";
+    sec.list.textContent = "";
+    if (expanded.tasks) {
+      if (!list.length) sec.list.append(el("div", "ovs-empty", t.empty));
+      for (const task of list.slice(0, 30)) {
+        const state = String(task.state ?? "");
+        const row = el("div", "ovs-item");
+        row.dataset.state = state;
+        const dot = el("span", "ovs-dot");
+        const cmd = String(task.command ?? "").replace(/\s+/g, " ").trim();
+        const text = el("span", "ovs-item-text", cmd);
+        text.title = cmd;
+        const meta = el("span", "ovs-item-meta", taskStatusText(t, task));
+        row.append(dot, text, meta);
+        sec.list.append(row);
+      }
+    }
+  }
+}
+
+function subagentStatusText(t, status) {
+  switch (status) {
+    case "running":
+      return t.subRunning;
+    case "completed":
+      return t.subCompleted;
+    case "failed":
+      return t.subFailed;
+    case "cancelled":
+      return t.subCancelled;
+    case "interrupted":
+      return t.subInterrupted;
+    default:
+      return status;
+  }
+}
+
+function taskStatusText(t, task) {
+  const state = String(task.state ?? "");
+  if (state === "running") return t.taskRunning;
+  if (state === "failed") return t.taskFailed;
+  if (state === "stopped") return t.taskStopped;
+  const code = task.exitCode;
+  if (typeof code === "number" && code !== 0) return `${t.taskExited} · ${t.exitCode(code)}`;
+  if (typeof code === "number") return `${t.taskExited} · ${t.exitCode(code)}`;
+  return state === "exited" ? t.taskExited : state;
+}
+
+function renderProgress() {
+  const t = s();
+  const p = refs.progress;
+  const running = data.running;
+  const state = running ? "running" : data.hasMessages ? "done" : "idle";
+  p.icon.dataset.state = state;
+  p.icon.innerHTML = state === "running" ? ICON.spinner : state === "done" ? ICON.check : ICON.idle;
+  p.state.textContent = state === "running" ? t.running : state === "done" ? t.done : t.idle;
+  p.tools.textContent = t.toolCalls(data.toolCalls);
+  // decorative chevron
+  const chev = el("span", "ovs-nav-chevron");
+  chev.innerHTML = ICON.chevron;
+  p.tools.append(chev);
+  const elapsed = elapsedMs();
+  p.time.textContent = t.elapsed(fmtElapsed(elapsed));
+  refs.noSession.style.display = data.sessionId ? "none" : "";
+  refs.noSession.textContent = data.sessionId ? "" : t.noSession;
+}
+
+function elapsedMs() {
+  if (data.firstTs === null) return NaN;
+  const end = data.running ? Date.now() : data.lastTs ?? data.firstTs;
+  return end - data.firstTs;
+}
+
+function renderAll() {
+  renderStaticLabels();
+  renderSections();
+  renderProgress();
+}
+
+// ── 定位（贴在聊天区右侧，避让会话上下文与输入框） ─────────────────────────────
+
+function scheduleLayout() {
+  if (disposed) return;
+  layout();
+}
+
+function layout() {
+  if (!root) return;
+  const surface = document.querySelector(".chat-surface");
+  if (!surface) {
+    root.style.display = "none";
+    return;
+  }
+  const sRect = surface.getBoundingClientRect();
+  if (sRect.width < 120 || sRect.height < 120) {
+    root.style.display = "none";
+    return;
+  }
+  root.style.display = "";
+  const cs = getComputedStyle(surface);
+  const toolbar = parseFloat(cs.getPropertyValue("--ds-toolbar-height")) || 46;
+  const banner = parseFloat(cs.getPropertyValue("--update-banner-offset")) || 0;
+  const chatMax = parseFloat(cs.getPropertyValue("--chat-content-max-width")) || 760;
+
+  let top = sRect.top + toolbar + 12 + banner;
+  let ctxRect = null;
+  const ctx = document.querySelector(".session-context-surface");
+  if (ctx && !ctx.hidden && ctx.getClientRects().length > 0) {
+    const r = ctx.getBoundingClientRect();
+    if (r.width > 0 && r.height > 0) {
+      ctxRect = r;
+      top = Math.max(top, r.bottom + 10);
+    }
+  }
+
+  let width = (sRect.width - chatMax) / 2 - 28;
+  width = Math.max(280, Math.min(410, width));
+  if (ctxRect && ctxRect.width > 0) width = Math.max(240, Math.min(410, ctxRect.width));
+  if (sRect.width - 24 < width) width = Math.max(200, sRect.width - 24);
+  width = Math.round(width);
+
+  const composer = document.querySelector(".composer-dock");
+  const bottom = composer ? composer.getBoundingClientRect().top : window.innerHeight - 120;
+  const maxH = Math.max(140, Math.round(bottom - top - 16));
+  const left = Math.round(sRect.right - 12 - width);
+
+  if (collapsed) {
+    root.style.left = `${Math.round(sRect.right - 12 - 36)}px`;
+    root.style.top = `${Math.round(top)}px`;
+    root.style.width = "36px";
+    root.style.maxHeight = "36px";
+  } else {
+    root.style.left = `${left}px`;
+    root.style.top = `${Math.round(top)}px`;
+    root.style.width = `${width}px`;
+    root.style.maxHeight = `${maxH}px`;
+  }
+}
+
+// ── 快捷入口（模拟点击宿主已有控件） ──────────────────────────────────────────
+
+function findWorkTab(re) {
+  const tabs = [...document.querySelectorAll(".work-panel-tab-button")];
+  return (
+    tabs.find((btn) => {
+      const label = btn.querySelector(".work-panel-tab-label")?.textContent || btn.textContent || "";
+      return re.test(label) || re.test(btn.title || "");
+    }) || null
+  );
+}
+
+function openWorkTool(re) {
+  const existing = findWorkTab(re);
+  if (existing) {
+    existing.click();
+    return;
+  }
+  const tryLaunch = (tries = 0) => {
+    const newTab = document.querySelector(".work-panel-new-tab");
+    if (!newTab) {
+      if (tries === 0) {
+        const toggle = [...document.querySelectorAll("button")].find((b) =>
+          /toggle side panel|work panel|工作面板|侧边面板/i.test(
+            `${b.getAttribute("aria-label") || ""} ${b.title || ""}`,
+          ),
+        );
+        if (toggle) {
+          toggle.click();
+          setTimeout(() => tryLaunch(1), 260);
+        }
+      }
+      return;
+    }
+    newTab.click();
+    setTimeout(() => {
+      const rows = [...document.querySelectorAll(".work-panel-launcher-row")];
+      const row = rows.find((r) => re.test(r.textContent || ""));
+      if (row) {
+        row.click();
+      } else {
+        document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      }
+    }, 140);
+  };
+  tryLaunch();
+}
+
+function flashContextCard() {
+  const cardEl = document.querySelector(".session-context-surface");
+  if (!cardEl) return false;
+  try {
+    cardEl.animate(
+      [
+        { boxShadow: "0 0 0 2px #526fff" },
+        { boxShadow: "0 0 0 0 rgba(82,111,255,0)" },
+      ],
+      { duration: 900, easing: "ease-out" },
+    );
+  } catch {
+    // ignore
+  }
+  return true;
+}
+
+function runNavAction(key) {
+  switch (key) {
+    case "review": {
+      openWorkTool(/审查|review|changes?|更改|diff/i);
+      setTimeout(() => flashContextCard(), 200);
+      break;
+    }
+    case "files":
+      openWorkTool(/文件|files?|file manager/i);
+      break;
+    case "terminal":
+      openWorkTool(/终端|terminal/i);
+      break;
+    case "browser":
+      openWorkTool(/浏览器|browser/i);
+      break;
+    case "plugins": {
+      const nav = document.querySelector('[data-nav="plugins"]');
+      if (nav) nav.click();
+      break;
+    }
+    default:
+      break;
+  }
+}
+
+// ── 数据拉取 ─────────────────────────────────────────────────────────────────
+
+function normalizeTodos(res) {
+  const raw = Array.isArray(res) ? res : res?.todos ?? [];
+  return Array.isArray(raw) ? raw : [];
+}
+
+function normalizeSubagents(res) {
+  const raw = Array.isArray(res) ? res : res?.subagents ?? [];
+  return Array.isArray(raw) ? raw : [];
+}
+
+function normalizeTasks(res) {
+  const raw = Array.isArray(res) ? res : res?.tasks ?? [];
+  return Array.isArray(raw) ? raw : [];
+}
+
+async function refreshData() {
+  if (disposed || refreshingData) return;
+  refreshingData = true;
+  try {
+    const sessionId = getActiveSessionId();
+    const pd = window.piDesktop;
+    if (!pd || typeof pd.invoke !== "function") {
+      data.bridgeOk = false;
+      data.sessionId = sessionId;
+      renderAll();
+      return;
+    }
+    data.bridgeOk = true;
+    data.sessionId = sessionId;
+
+    const tasksPromise = bridgeInvoke("backgroundTasksList").catch(() => null);
+    const subsPromise = sessionId ? bridgeInvoke("subagentsList", { sessionId }).catch(() => null) : Promise.resolve(null);
+    const todosPromise = sessionId ? bridgeInvoke("todosGet", { sessionId }).catch(() => null) : Promise.resolve(null);
+    const sessPromise = sessionId
+      ? bridgeInvoke("sessionGet", { sessionId, messageLimit: 200 }).catch(() => null)
+      : Promise.resolve(null);
+
+    const [tasksRes, subsRes, todosRes, sessRes] = await Promise.all([
+      tasksPromise,
+      subsPromise,
+      todosPromise,
+      sessPromise,
+    ]);
+    if (disposed) return;
+
+    const subagents = sessionId ? normalizeSubagents(subsRes) : [];
+    const todos = sessionId ? normalizeTodos(todosRes) : [];
+    const allTasks = normalizeTasks(tasksRes);
+    const tasks = sessionId
+      ? allTasks.filter((task) => task && (task.sessionId === undefined || task.sessionId === sessionId))
+      : [];
+
+    const session = sessRes?.session ?? sessRes ?? null;
+    const messages = Array.isArray(session?.messages) ? session.messages : [];
+    let toolCalls = 0;
+    let firstTs = null;
+    let lastTs = null;
+    for (const m of messages) {
+      if (!m) continue;
+      if (m.role === "tool" || (Array.isArray(m.content) && m.content.some((c) => /tool/i.test(String(c?.type ?? ""))))) {
+        // counted below to avoid double counting content arrays
+      }
+      const ts = tsOf(m);
+      if (ts !== null) {
+        if (firstTs === null || ts < firstTs) firstTs = ts;
+        if (lastTs === null || ts > lastTs) lastTs = ts;
+      }
+    }
+    toolCalls = countToolCalls(messages);
+
+    const runningSubs = subagents.some((x) => String(x?.status ?? "") === "running");
+    const runningTasks = tasks.some((x) => String(x?.state ?? "") === "running");
+    const domRunning =
+      !!document.querySelector(".composer-stop-all-btn") ||
+      !!document.querySelector(".composer-shell button[aria-label*='停止'], .composer-shell button[aria-label*='Stop']");
+    const running = runningSubs || runningTasks || domRunning || session?.running === true || session?.isRunning === true;
+
+    data.subagents = subagents;
+    data.todos = todos;
+    data.tasks = tasks;
+    data.toolCalls = toolCalls;
+    data.firstTs = firstTs;
+    data.lastTs = lastTs;
+    data.hasMessages = messages.length > 0;
+    data.running = running;
+
+    renderAll();
+    scheduleLayout();
+  } finally {
+    refreshingData = false;
+  }
+}
+
+// ── 生命周期 ─────────────────────────────────────────────────────────────────
+
+export async function onLoad() {
+  disposed = false;
+  collapsed = loadCollapsed();
+
+  styleEl = document.createElement("style");
+  styleEl.setAttribute(STYLE_ATTR, "");
+  styleEl.textContent = CSS;
+  document.head.appendChild(styleEl);
+
+  buildRoot();
+  document.body.appendChild(root);
+  applyCollapsed();
+  renderAll();
+  scheduleLayout();
+
+  window.addEventListener("resize", scheduleLayout);
+  document.addEventListener("visibilitychange", onVisibility);
+
+  unsubEvents = [
+    bridgeOn("backgroundTasksChanged", () => void refreshData()),
+    bridgeOn("subagentsChanged", () => void refreshData()),
+    bridgeOn("todosChanged", () => void refreshData()),
+    bridgeOn("sessionsChanged", () => void refreshData()),
+    bridgeOn("plansChanged", () => void refreshData()),
+  ].filter(Boolean);
+
+  void refreshData();
+  refreshTimer = setInterval(() => {
+    if (!disposed) void refreshData();
+  }, REFRESH_MS);
+  tickTimer = setInterval(() => {
+    if (disposed) return;
+    renderProgress();
+    scheduleLayout();
+  }, TICK_MS);
+  layoutTimer = null;
+}
+
+export async function onUnload() {
+  cleanup();
+}
+
+function onVisibility() {
+  if (!document.hidden) void refreshData();
+}
+
+function cleanup() {
+  disposed = true;
+  if (refreshTimer) {
+    clearInterval(refreshTimer);
+    refreshTimer = null;
+  }
+  if (tickTimer) {
+    clearInterval(tickTimer);
+    tickTimer = null;
+  }
+  if (layoutTimer) {
+    clearInterval(layoutTimer);
+    layoutTimer = null;
+  }
+  if (raf) {
+    cancelAnimationFrame(raf);
+    raf = 0;
+  }
+  window.removeEventListener("resize", scheduleLayout);
+  document.removeEventListener("visibilitychange", onVisibility);
+  for (const off of unsubEvents) {
+    try {
+      off();
+    } catch {
+      // ignore
+    }
+  }
+  unsubEvents = [];
+  if (root) {
+    root.remove();
+    root = null;
+  }
+  card = null;
+  refs = {};
+  if (styleEl) {
+    styleEl.remove();
+    styleEl = null;
+  }
+}
