@@ -1,86 +1,332 @@
 /**
- * 会话概览侧栏 — 渲染层模块（v0.3.0 拆分版）
+ * 会话概览侧栏 — 渲染层模块（v0.4.0 悬浮概览版）
  *
- * 拆分后本模块不再绘制右侧概览卡片，只做三件事：
- *  1. 在聊天区右上角放一个精简的「任务总览」按钮，点击后通过 plugin.call("openTasks")
- *     让主进程在右侧工作面板里打开独立的「任务总览」标签（views/task-overview.html）。
- *  2. 采集真实本地数据（活动会话 id、后台任务、子智能体、待办、审批、会话进度与
- *     会话上下文镜像），把快照推给主进程（plugin.call("pushTasksSnapshot")）；
- *     「任务总览」视图只读这份快照。
- *  3. 轮询主进程的命令队列（plugin.call("pollCommands")），代替视图执行只能在本窗口
- *     完成的动作：停止任务 / 停止子智能体 / 读取任务输出 / 快捷入口 / 转发上下文点击 /
- *     打开文档预览（向窗口派发 pi-document-preview:open 事件，由独立的文档预览插件接收）。
+ * 以原版 v0.2.0 概览悬浮窗为视觉基准，在聊天区右上角注入一个非模态「概览」悬浮窗：
+ *  - 快捷入口：审查 / 文档 / 文件 / 终端 / 浏览器 / 插件
+ *  - 会话上下文（镜像宿主「会话上下文」卡片内容，点击转发给宿主原控件；文档行交给独立文档预览插件）
+ *  - 审批（权限请求 / 需要回答 / 计划待审批，只读展示，在对话中处理）
+ *  - 子智能体、待办、后台任务（可展开输出、可停止；已完成项折叠为摘要，按需展开历史）
+ *  - 底部实时任务状态（Canvas 粒子球 + 点阵进度条 + 工具调用 / 用时 / 当前工具）
  *
- * 仍然隐藏宿主原本独立的「会话上下文」卡片与聊天框上方的任务停靠条（内容已整合进
- * 任务总览）。只读本地数据，不联网、不发模型请求、不读写文件、不触碰供应商密钥。
+ * 自动展开 / 折叠：
+ *  - 有运行中的后台任务、运行中的子智能体或待处理审批时自动展开；
+ *  - 所有任务 / 审批结束后延迟 3 秒自动折叠，只保留「概览」入口与运行数量徽标；
+ *  - 用户手动打开后保持手动展开，即使没有任务也保持打开，直到用户主动折叠；
+ *  - 用户主动折叠后，当前仍有活动时不会被任务状态更新反复弹出，等活动全部结束后恢复自动模式。
+ *  所有自动行为只改变 UI：不停止任务、不发模型请求。
+ *
+ * 文档预览已是独立插件 io.github.zhanxuan01qaq.document-preview：
+ *  - 本模块点击「文档」快捷入口或上下文里的文档行时，只派发窗口事件
+ *    `pi-document-preview:open`（detail 为 { path }），由文档预览插件自己的渲染层打开它的工作面板标签；
+ *  - 概览悬浮窗的展开/折叠状态与文档预览完全解耦；
+ *  - 本插件不读写文件、不申请 fs 权限、不联网、不触碰供应商密钥。
  */
 
 const STYLE_ATTR = "data-ovs-style";
+const WIDTH_KEY = "pi.overviewSidebar.width";
+const DEFAULT_WIDTH = 332;
+const MIN_WIDTH = 300;
+const MAX_WIDTH = 420;
 const REFRESH_MS = 2000;
-const POLL_MS = 450;
+const IDLE_REFRESH_MS = 10000;
+const TICK_MS = 1000;
+const AUTO_COLLAPSE_DELAY = 3000;
 const DOC_PREVIEW_EVENT = "pi-document-preview:open";
 const DOC_PREVIEW_READY_ATTR = "data-pi-document-preview-ready";
-const TICK_MS = 1000;
+const CLICKABLE_SEL =
+  "button,[role='button'],[role='menuitem'],[role='menuitemradio'],a,[data-action],summary";
 
 const ICON = {
-  list: '<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 4.2h1.2M2.5 8h1.2M2.5 11.8h1.2"/><path d="M6 4.2h7.5M6 8h7.5M6 11.8h5"/></svg>',
+  review:
+    '<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="2" width="10" height="12" rx="2"/><path d="M5.4 6h5.2M5.4 8.4h5.2M5.4 10.8h3"/></svg>',
+  book:
+    '<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 3.4A1.4 1.4 0 0 1 4.4 2H13v9.4H4.4A1.4 1.4 0 0 0 3 12.8V3.4z"/><path d="M3 12.8A1.4 1.4 0 0 1 4.4 11.4H13V14H4.4A1.4 1.4 0 0 1 3 12.8z"/><path d="M5.6 4.6h5M5.6 6.8h3.4"/></svg>',
+  file:
+    '<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 2h5l3 3v9H4z"/><path d="M9 2v3h3"/></svg>',
+  terminal:
+    '<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="3" width="12" height="10" rx="2"/><path d="M5 6.5l2 1.5-2 1.5M8.5 10h2.5"/></svg>',
+  browser:
+    '<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="8" r="5.6"/><path d="M2.6 8h10.8M8 2.4c1.7 1.7 1.7 9.5 0 11.2M8 2.4c-1.7 1.7-1.7 9.5 0 11.2"/></svg>',
+  plugins:
+    '<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 2.6a1.6 1.6 0 0 1 3.2 0V3.6h2.4a.8.8 0 0 1 .8.8v2.4h1a1.6 1.6 0 0 1 0 3.2h-1v2.4a.8.8 0 0 1-.8.8H3.6a.8.8 0 0 1-.8-.8V3.4a.8.8 0 0 1 .8-.8H6z"/></svg>',
   chevron:
     '<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3.5L10.5 8 6 12.5"/></svg>',
+  collapse:
+    '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9.5 3.5L5 8l4.5 4.5"/></svg>',
+  entry:
+    '<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2.4" y="2.4" width="11.2" height="11.2" rx="3"/><path d="M5.2 6.2h5.6M5.2 8.4h5.6M5.2 10.6h3.2"/></svg>',
+  check:
+    '<svg viewBox="0 0 12 12" width="9" height="9" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.2 6.3l2.5 2.5 5-5.6"/></svg>',
+  warn:
+    '<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 2.4l5.8 10.6H2.2L8 2.4z"/><path d="M8 6.4v3.2M8 11.5h.01"/></svg>',
 };
 
 const STRINGS = {
   zh: {
-    open: "任务总览",
-    openHint: "在右侧工作面板打开任务总览",
-    running: (n) => `运行中 ${n}`,
+    title: "概览",
+    entry: "概览",
+    openEntry: "打开概览",
+    collapse: "收起概览",
+    resizeLabel: "调整概览宽度",
+    resizeHint: "拖拽调整宽度，双击恢复 332px",
+    review: "审查",
+    docs: "文档",
+    files: "文件",
+    terminal: "终端",
+    browser: "浏览器",
+    plugins: "插件",
+    approvals: "审批",
+    subagents: "子智能体",
+    context: "会话上下文",
+    todos: "待办",
+    tasks: "后台任务",
+    running: "进行中",
+    done: "已完成",
+    idle: "待命中",
+    toolCalls: (n) => `工具调用 ${n}`,
+    elapsed: (t) => `用时 ${t}`,
+    empty: "暂无",
+    noSession: "暂无活动会话",
+    taskRunning: "运行中",
+    taskExited: "已退出",
+    taskFailed: "失败",
+    taskStopped: "已停止",
+    exitCode: (c) => `退出码 ${c}`,
+    subRunning: "运行中",
+    subCompleted: "已完成",
+    subFailed: "失败",
+    subCancelled: "已取消",
+    subInterrupted: "已中断",
+    todoInProgress: "进行中",
+    todoCancelled: "已取消",
+    stop: "停止",
+    stopping: "停止中",
+    taskOutputLoading: "加载输出…",
+    taskOutputEmpty: "暂无输出",
+    taskOutputError: "读取输出失败",
+    completedSubs: (n) => `已完成 ${n} 项`,
+    completedTasks: (n) => `已完成/已结束 ${n} 项`,
+    approvalHint: "在对话中处理",
+    approvalKinds: { permission: "权限请求", ask: "需要回答", plan: "计划待审批" },
+    runningCount: (n) => `运行中 ${n} 项`,
+    statusSubagents: (n) => `子智能体 ${n}`,
+    statusTasks: (n) => `后台任务 ${n}`,
   },
   en: {
-    open: "Task overview",
-    openHint: "Open Task Overview in the right work panel",
-    running: (n) => `Running ${n}`,
+    title: "Overview",
+    entry: "Overview",
+    openEntry: "Open overview",
+    collapse: "Collapse overview",
+    resizeLabel: "Resize overview",
+    resizeHint: "Drag to resize; double-click to restore 332px",
+    review: "Review",
+    docs: "Docs",
+    files: "Files",
+    terminal: "Terminal",
+    browser: "Browser",
+    plugins: "Plugins",
+    approvals: "Approvals",
+    subagents: "Subagents",
+    context: "Session context",
+    todos: "Todos",
+    tasks: "Background tasks",
+    running: "Working",
+    done: "Completed",
+    idle: "Idle",
+    toolCalls: (n) => `Tool calls ${n}`,
+    elapsed: (t) => `Elapsed ${t}`,
+    empty: "None",
+    noSession: "No active session",
+    taskRunning: "Running",
+    taskExited: "Exited",
+    taskFailed: "Failed",
+    taskStopped: "Stopped",
+    exitCode: (c) => `exit ${c}`,
+    subRunning: "Running",
+    subCompleted: "Completed",
+    subFailed: "Failed",
+    subCancelled: "Cancelled",
+    subInterrupted: "Interrupted",
+    todoInProgress: "In progress",
+    todoCancelled: "Cancelled",
+    stop: "Stop",
+    stopping: "Stopping",
+    taskOutputLoading: "Loading output…",
+    taskOutputEmpty: "No output",
+    taskOutputError: "Failed to load output",
+    completedSubs: (n) => `Completed ${n}`,
+    completedTasks: (n) => `Completed/ended ${n}`,
+    approvalHint: "Resolve in chat",
+    approvalKinds: { permission: "Permission", ask: "Question", plan: "Plan approval" },
+    runningCount: (n) => `Running ${n}`,
+    statusSubagents: (n) => `Subagents ${n}`,
+    statusTasks: (n) => `Tasks ${n}`,
   },
 };
 
 const CSS = `
-.ovs-host-hide{display:none !important}
+.ovs-root{position:fixed;z-index:8;display:flex;flex-direction:column;pointer-events:none;font-family:inherit;color:var(--ds-text-primary,#ececec)}
+.ovs-root [hidden]{display:none !important}
+.ovs-entry{position:absolute;top:0;right:0;pointer-events:auto;display:inline-flex;align-items:center;gap:7px;height:34px;padding:0 11px 0 10px;border:1px solid color-mix(in oklab,var(--ds-text-primary,#fff) 10%,transparent);border-radius:12px;background:var(--ds-bg-elevated-opaque,#1f2022);color:var(--ds-text-secondary,#b6bac2);font:inherit;font-size:12.5px;font-weight:500;line-height:1;letter-spacing:.1px;cursor:pointer;box-shadow:0 8px 22px rgba(0,0,0,.35);transition:background .15s ease,color .15s ease,border-color .15s ease}
+.ovs-entry:hover{color:var(--ds-text-primary,#ececec);border-color:color-mix(in oklab,var(--ds-text-primary,#fff) 18%,transparent)}
+.ovs-entry:focus-visible{outline:1px solid var(--ds-focus,#526fff);outline-offset:1px}
+.ovs-entry-icon{display:inline-flex;align-items:center;justify-content:center;color:var(--ds-text-muted,#8a8f98)}
+.ovs-entry:hover .ovs-entry-icon{color:var(--ds-text-primary,#ececec)}
+.ovs-entry-label{white-space:nowrap}
+.ovs-entry-badge{display:inline-flex;align-items:center;gap:4px;height:18px;padding:0 6px;border-radius:999px;background:color-mix(in oklab,#7fd88f 16%,transparent);color:#7fd88f;font-size:10.5px;font-weight:600;font-variant-numeric:tabular-nums;white-space:nowrap}
+.ovs-entry-badge[data-tone="warn"]{background:color-mix(in oklab,#fbbf24 16%,transparent);color:#fbbf24}
+.ovs-entry-badge[hidden]{display:none}
+.ovs-entry-dot{width:6px;height:6px;border-radius:999px;background:currentColor;animation:ovs-pulse 1.4s ease-in-out infinite}
+.ovs-card{position:relative;pointer-events:auto;display:flex;flex-direction:column;min-height:0;max-height:100%;width:100%;box-sizing:border-box;background:var(--ds-bg-elevated-opaque,#1f2022);border:1px solid color-mix(in oklab,var(--ds-text-primary,#fff) 9%,transparent);border-radius:16px;box-shadow:0 12px 32px rgba(0,0,0,.38);overflow:hidden}
+.ovs-head{display:flex;align-items:center;gap:8px;padding:11px 10px 4px 15px;flex:0 0 auto}
+.ovs-title{font-size:13px;font-weight:600;letter-spacing:.2px;color:var(--ds-text-primary,#ececec)}
+.ovs-head-actions{margin-left:auto;display:inline-flex;align-items:center;gap:2px}
+.ovs-icon-btn{display:inline-flex;align-items:center;justify-content:center;width:24px;height:24px;padding:0;border:0;border-radius:7px;background:transparent;color:var(--ds-text-muted,#8a8f98);cursor:pointer}
+.ovs-icon-btn:hover{background:color-mix(in oklab,currentColor 12%,transparent);color:var(--ds-text-primary,#ececec)}
+.ovs-icon-btn:focus-visible{outline:1px solid var(--ds-focus,#526fff);outline-offset:1px}
+.ovs-body{flex:1 1 auto;min-height:0;overflow-y:auto;overscroll-behavior:contain;padding:0 0 4px;scrollbar-gutter:stable}
+.ovs-nav{padding:4px 6px 6px;display:flex;flex-direction:column;gap:1px}
+.ovs-nav-row{display:flex;align-items:center;gap:10px;width:100%;padding:8px 10px;border:0;border-radius:10px;background:transparent;color:var(--ds-text-primary,#ececec);font:inherit;font-size:13px;line-height:1.2;text-align:left;cursor:pointer}
+.ovs-nav-row:hover{background:color-mix(in oklab,currentColor 8%,transparent)}
+.ovs-nav-row:focus-visible{outline:1px solid var(--ds-focus,#526fff);outline-offset:-1px}
+.ovs-nav-icon{display:inline-flex;color:var(--ds-text-secondary,#9da5b4);flex:0 0 auto}
+.ovs-nav-label{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ovs-nav-chevron{display:inline-flex;color:var(--ds-text-muted,#7d828c);flex:0 0 auto;opacity:.8}
+.ovs-sec{border-top:1px solid color-mix(in oklab,var(--ds-text-primary,#fff) 8%,transparent);padding:4px 6px 2px}
+.ovs-sec-head{display:flex;align-items:center;gap:6px;width:100%;padding:8px 9px;border:0;border-radius:9px;background:transparent;color:var(--ds-text-primary,#ececec);font:inherit;font-size:13px;font-weight:500;line-height:1.2;text-align:left;cursor:pointer}
+.ovs-sec-head:hover{background:color-mix(in oklab,currentColor 6%,transparent)}
+.ovs-sec-head:focus-visible{outline:1px solid var(--ds-focus,#526fff);outline-offset:-1px}
+.ovs-sec-icon{display:inline-flex;align-items:center;color:#fbbf24;flex:0 0 auto}
+.ovs-sec-label{flex:0 0 auto}
+.ovs-count{margin-left:2px;color:var(--ds-text-muted,#8a8f98);font-size:11.5px;font-weight:500;font-variant-numeric:tabular-nums}
+.ovs-ticks{margin-left:auto;flex:0 0 auto;width:24px;height:11px;color:var(--ds-text-muted,#8a8f98);opacity:.45;background:repeating-linear-gradient(to bottom,currentColor 0 1px,transparent 1px 4px)}
+.ovs-sec-body{padding:0 4px 6px 10px;display:flex;flex-direction:column;gap:2px}
+.ovs-sec[data-open="false"] .ovs-sec-body{display:none}
+.ovs-empty{color:var(--ds-text-muted,#8a8f98);font-size:12px;padding:2px 6px 6px}
+.ovs-item{display:flex;align-items:center;gap:8px;min-width:0;padding:5px 6px;border-radius:8px;font-size:12.5px;color:var(--ds-text-secondary,#b6bac2)}
+.ovs-item:hover{background:color-mix(in oklab,currentColor 6%,transparent)}
+.ovs-dot{width:7px;height:7px;border-radius:999px;flex:0 0 auto;background:var(--ds-text-muted,#6b7280)}
+.ovs-item[data-state="running"] .ovs-dot{background:#7fd88f;box-shadow:0 0 0 2px color-mix(in oklab,#7fd88f 25%,transparent);animation:ovs-pulse 1.4s ease-in-out infinite}
+.ovs-item[data-state="failed"] .ovs-dot{background:#f87171}
+.ovs-item[data-state="completed"] .ovs-dot{background:#7fd88f}
+.ovs-item-text{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--ds-text-primary,#ececec)}
+.ovs-item-meta{flex:0 0 auto;color:var(--ds-text-muted,#8a8f98);font-size:11.5px;font-variant-numeric:tabular-nums;white-space:nowrap}
+.ovs-item-main{flex:1 1 auto;min-width:0;display:flex;flex-direction:column;gap:1px}
+.ovs-item-sub{font-size:11px;line-height:1.25;color:var(--ds-text-muted,#8a8f98);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ovs-item-actions{flex:0 0 auto;display:inline-flex;align-items:center;gap:4px}
+.ovs-row-btn{display:inline-flex;align-items:center;justify-content:center;height:20px;padding:0 7px;border:1px solid color-mix(in oklab,var(--ds-text-primary,#fff) 14%,transparent);border-radius:6px;background:transparent;color:var(--ds-text-secondary,#9da5b4);font:inherit;font-size:11px;line-height:1;cursor:pointer}
+.ovs-row-btn:hover{background:color-mix(in oklab,currentColor 10%,transparent);color:var(--ds-text-primary,#ececec)}
+.ovs-row-btn:focus-visible{outline:1px solid var(--ds-focus,#526fff);outline-offset:1px}
+.ovs-row-btn:disabled{opacity:.5;cursor:default}
+.ovs-approval{align-items:flex-start}
+.ovs-approval[data-kind="permission"] .ovs-dot{background:#fbbf24;box-shadow:none;animation:none}
+.ovs-approval[data-kind="ask"] .ovs-dot{background:#7ea6ff;box-shadow:none;animation:none}
+.ovs-approval[data-kind="plan"] .ovs-dot{background:#c27aff;box-shadow:none;animation:none}
+.ovs-approval .ovs-item-sub{white-space:normal;overflow-wrap:anywhere}
+.ovs-approval-hint{flex:0 0 auto;color:var(--ds-text-muted,#8a8f98);font-size:10.5px;padding:2px 6px;border-radius:999px;background:color-mix(in oklab,var(--ds-text-primary,#fff) 6%,transparent);white-space:nowrap}
+.ovs-bar{height:4px;margin:0 6px 6px 8px;border-radius:999px;background:color-mix(in oklab,var(--ds-text-primary,#fff) 9%,transparent);overflow:hidden}
+.ovs-bar>i{display:block;height:100%;border-radius:999px;background:#7fd88f;transition:width .25s ease}
+.ovs-todo-box{width:14px;height:14px;border-radius:999px;border:1.3px solid var(--ds-text-muted,#7d828c);flex:0 0 auto;display:inline-flex;align-items:center;justify-content:center;color:transparent}
+.ovs-item[data-state="completed"] .ovs-todo-box{border-color:#7fd88f;background:#7fd88f;color:#15171a}
+.ovs-item[data-state="completed"] .ovs-item-text{color:var(--ds-text-muted,#8a8f98);text-decoration:line-through}
+.ovs-item[data-state="in_progress"] .ovs-todo-box{border-color:#7ea6ff}
+.ovs-item[data-state="in_progress"] .ovs-todo-box::after{content:"";width:6px;height:6px;border-radius:999px;background:#7ea6ff}
+.ovs-item[data-state="in_progress"] .ovs-item-text{color:var(--ds-text-primary,#ececec);font-weight:500}
+.ovs-item[data-state="cancelled"] .ovs-todo-box{opacity:.45}
+.ovs-item[data-state="cancelled"] .ovs-item-text{color:var(--ds-text-muted,#8a8f98);text-decoration:line-through}
+.ovs-task-item{flex-direction:column;align-items:stretch;padding:0}
+.ovs-task-item:hover{background:transparent}
+.ovs-task-row{display:flex;align-items:center;gap:8px;min-width:0;padding:5px 6px;border-radius:8px;cursor:pointer}
+.ovs-task-row:hover{background:color-mix(in oklab,currentColor 6%,transparent)}
+.ovs-task-row:focus-visible{outline:1px solid var(--ds-focus,#526fff);outline-offset:-1px}
+.ovs-task-row .ovs-nav-chevron{transition:transform .15s ease}
+.ovs-task-item[data-expanded="true"] .ovs-task-row .ovs-nav-chevron{transform:rotate(90deg)}
+.ovs-task-out{margin:0 6px 6px 15px;padding:8px 9px;max-height:160px;overflow:auto;overscroll-behavior:contain;border-radius:8px;background:color-mix(in oklab,#000 28%,transparent);color:var(--ds-text-secondary,#b6bac2);font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:11.5px;line-height:1.45;white-space:pre-wrap;word-break:break-word}
+.ovs-summary{display:flex;align-items:center;gap:6px;width:100%;padding:5px 6px;border:0;border-radius:8px;background:transparent;color:var(--ds-text-muted,#8a8f98);font:inherit;font-size:11.5px;line-height:1.2;text-align:left;cursor:pointer}
+.ovs-summary:hover{background:color-mix(in oklab,currentColor 6%,transparent);color:var(--ds-text-secondary,#b6bac2)}
+.ovs-summary:focus-visible{outline:1px solid var(--ds-focus,#526fff);outline-offset:-1px}
+.ovs-summary .ovs-nav-chevron{width:11px;height:11px;transition:transform .15s ease;opacity:1}
+.ovs-summary .ovs-nav-chevron svg{width:11px;height:11px}
+.ovs-summary[aria-expanded="true"] .ovs-nav-chevron{transform:rotate(90deg)}
+.ovs-hist{display:flex;flex-direction:column;gap:2px;padding:1px 0 2px}
+.ovs-ctx-wrap{padding:0 2px 4px 4px}
+.ovs-ctx-wrap .session-context-body{padding:0 2px 2px 2px;overflow:visible;max-height:none;overscroll-behavior:auto;min-height:0}
+.ovs-ctx-wrap .ovs-ctx-clone{pointer-events:auto}
+.ovs-ctx-wrap .session-context-inline-text{min-width:0;flex:1 1 auto}
+.ovs-ctx-wrap .session-context-inline-row{min-width:0;gap:6px}
+.ovs-ctx-wrap .diff-counts{display:inline-flex!important;flex:0 0 auto!important;align-items:center;gap:4px;white-space:nowrap!important;max-inline-size:none!important;word-break:normal;overflow-wrap:normal;font-variant-numeric:tabular-nums}
+.ovs-ctx-wrap .diff-counts > :is(.diff-count-add,.diff-count-del){flex:none!important;min-inline-size:max-content!important;white-space:nowrap!important;overflow:visible!important;word-break:normal;overflow-wrap:normal}
+.ovs-card > .ovs-sec[data-key="progress"]{flex:0 0 auto;min-width:0;background:var(--ds-bg-elevated-opaque,#1f2022);z-index:1}
+.ovs-ctx-wrap [data-ovs-cid]{cursor:pointer}
+.ovs-progress{padding:4px 4px 6px}
+.ovs-progress-main{display:flex;align-items:center;gap:11px;padding:8px 8px 4px}
+.ovs-orb{width:48px;height:48px;flex:0 0 auto;display:block;color:var(--ds-text-primary,#ececec)}
+.ovs-progress-info{flex:1 1 auto;min-width:0;display:flex;flex-direction:column;gap:1px}
+.ovs-progress-state{font-size:14px;font-weight:600;letter-spacing:.1px;color:var(--ds-text-primary,#ececec)}
+.ovs-progress-sub{font-size:11.5px;color:var(--ds-text-muted,#8a8f98);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ovs-progress-time{flex:0 0 auto;font-size:12px;color:var(--ds-text-secondary,#b6bac2);font-variant-numeric:tabular-nums;white-space:nowrap}
+.ovs-dots{display:grid;grid-template-columns:repeat(28,1fr);gap:3px;padding:0 8px 8px}
+.ovs-dots i{height:4px;border-radius:999px;background:color-mix(in oklab,var(--ds-text-primary,#fff) 12%,transparent);transition:background .2s ease}
+.ovs-dots i.on{background:#7fd88f}
+.ovs-dots[data-indeterminate="true"] i{animation:ovs-dot-wave 1.4s ease-in-out infinite;animation-delay:calc(var(--i) * 38ms)}
+@keyframes ovs-dot-wave{0%,100%{background:color-mix(in oklab,var(--ds-text-primary,#fff) 10%,transparent)}50%{background:#7fd88f}}
+.ovs-progress-foot{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:2px 8px;color:var(--ds-text-secondary,#9da5b4);font-size:12px;font-variant-numeric:tabular-nums}
+.ovs-progress-tools{display:inline-flex;align-items:center;gap:4px;white-space:nowrap}
+.ovs-progress-current{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--ds-text-muted,#8a8f98);font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:11px}
+.ovs-progress-current:not(:empty)::before{content:"▸ ";color:#7fd88f}
+.ovs-nosession{color:var(--ds-text-muted,#8a8f98);font-size:12px;padding:2px 9px 8px}
+.ovs-resize{position:absolute;left:0;top:0;bottom:0;width:8px;cursor:col-resize;z-index:3;touch-action:none;display:flex;align-items:center;justify-content:center}
+.ovs-resize::after{content:"";width:2px;height:28px;border-radius:2px;background:color-mix(in oklab,var(--ds-text-primary,#fff) 20%,transparent);opacity:0;transition:opacity .15s ease}
+.ovs-card:hover .ovs-resize::after,.ovs-resize:hover::after,.ovs-resize:focus-visible::after{opacity:1}
+.ovs-resize:hover{background:linear-gradient(to right,color-mix(in oklab,var(--ds-text-primary,#fff) 7%,transparent),transparent)}
+.ovs-resize:focus-visible{outline:none}
+.ovs-live::before{content:"";position:absolute;inset:0;border-radius:16px;pointer-events:none}
+.ovs-flash{animation:ovs-flash .9s ease-out}
+@keyframes ovs-flash{0%{background:color-mix(in oklab,#526fff 22%,transparent)}100%{background:transparent}}
+.ovs-pulse{animation:ovs-pulse 1.4s ease-in-out infinite}
+@keyframes ovs-pulse{0%,100%{opacity:1}50%{opacity:.4}}
 .session-context-surface{display:none !important}
 .session-context-toggle{display:none !important}
 .composer-dock .composer-stack [data-testid="task-dock"]{display:none !important}
-.ovs-launch{position:fixed;z-index:9;display:inline-flex;align-items:center;gap:7px;height:32px;padding:0 11px 0 9px;border:1px solid color-mix(in oklab,var(--ds-text-primary,#fff) 11%,transparent);border-radius:999px;background:var(--ds-bg-elevated-opaque,#1f2022);color:var(--ds-text-secondary,#b6bac2);font:inherit;font-size:12px;font-weight:500;line-height:1;letter-spacing:.1px;cursor:pointer;box-shadow:0 8px 22px rgba(0,0,0,.32);transition:background .15s ease,color .15s ease,border-color .15s ease,opacity .15s ease}
-.ovs-launch:hover{color:var(--ds-text-primary,#ececec);border-color:color-mix(in oklab,var(--ds-text-primary,#fff) 18%,transparent)}
-.ovs-launch:focus-visible{outline:1px solid var(--ds-focus,#526fff);outline-offset:1px}
-.ovs-launch-icon{display:inline-flex;align-items:center;justify-content:center;color:var(--ds-text-muted,#8a8f98)}
-.ovs-launch:hover .ovs-launch-icon{color:var(--ds-text-primary,#ececec)}
-.ovs-launch-label{white-space:nowrap}
-.ovs-launch-badge{display:inline-flex;align-items:center;gap:4px;height:18px;padding:0 6px;border-radius:999px;background:color-mix(in oklab,#7fd88f 16%,transparent);color:#7fd88f;font-size:10.5px;font-weight:600;font-variant-numeric:tabular-nums;white-space:nowrap}
-.ovs-launch-badge[hidden]{display:none}
-.ovs-launch-dot{width:6px;height:6px;border-radius:999px;background:#7fd88f;animation:ovs-launch-pulse 1.4s ease-in-out infinite}
-@keyframes ovs-launch-pulse{0%,100%{opacity:1}50%{opacity:.35}}
-@media (prefers-reduced-motion: reduce){.ovs-launch-dot{animation:none}}
+@media (prefers-reduced-motion: reduce){
+  .ovs-entry-dot,.ovs-item[data-state="running"] .ovs-dot,.ovs-dots[data-indeterminate="true"] i{animation:none}
+}
 `;
 
 let disposed = true;
 let styleEl = null;
-let launcher = null;
+let root = null;
+let card = null;
+let entry = null;
 let refs = {};
 let refreshTimer = null;
-let pollTimer = null;
 let tickTimer = null;
+let raf = 0;
 let unsubEvents = [];
 let refreshingData = false;
-let pollingCommands = false;
-
+let lastRefreshAt = 0;
 let hostApi = null;
+
+let customWidth = null;
+let orb = null;
 let lastLocale = "";
 
-const state = {
+const ui = {
+  expanded: false,
+  mode: "auto", // auto | manual-open | manual-collapsed
+  collapseTimer: 0,
+};
+
+const expandedSections = { approvals: true, context: true, subagents: true, todos: true, tasks: true };
+const historyOpen = { subagents: false, tasks: false };
+
+const data = {
   sessionId: null,
   bridgeOk: false,
   subagents: [],
   todos: [],
   tasks: [],
   approvals: [],
-  taskOutputs: {},
   progress: {
     running: false,
     hasMessages: false,
@@ -92,15 +338,17 @@ const state = {
   },
 };
 
-// 上下文镜像：cid → 宿主原始元素（点击时转发），元素 → cid（保持稳定）
+let openTaskId = null;
+let taskOutBusy = false;
+const taskOutputs = new Map(); // id -> { loading, error, text }
+const stoppingSubagents = new Set();
+const stoppingTasks = new Set();
+
+// 上下文镜像：cid → 宿主原始元素（点击转发），元素 → cid（稳定）
 const ctxEls = new Map();
 const ctxIds = new WeakMap();
 let ctxSeq = 0;
-const CLICKABLE_SEL =
-  "button,[role='button'],[role='menuitem'],[role='menuitemradio'],a,[data-action],summary";
-
-let lastPushedJson = "";
-let lastPushAt = 0;
+let lastCtxHtml = null;
 
 // ── 文案 / 小工具 ─────────────────────────────────────────────────────────────
 
@@ -145,6 +393,46 @@ function bridgeOn(key, handler) {
   } catch {
     return null;
   }
+}
+
+function loadWidth() {
+  try {
+    const raw = localStorage.getItem(WIDTH_KEY);
+    const n = raw === null ? NaN : Number(raw);
+    // 只校验偏好范围，不按当前聊天区宽度裁剪：窗口变窄再变宽时仍能恢复首选宽度，
+    // 实际显示宽度由 layout() 按当前可用空间夹取。
+    if (Number.isFinite(n)) return Math.max(MIN_WIDTH, Math.min(MAX_WIDTH, Math.round(n)));
+  } catch {
+    // ignore
+  }
+  return null;
+}
+
+function saveWidth(value) {
+  try {
+    localStorage.setItem(WIDTH_KEY, String(Math.round(value)));
+  } catch {
+    // ignore
+  }
+}
+
+function clampWidth(w) {
+  const surface = document.querySelector(".chat-surface");
+  const surfaceW = surface ? surface.getBoundingClientRect().width : DEFAULT_WIDTH;
+  const maxBySurface = Math.max(240, Math.round(surfaceW - 24));
+  const min = Math.min(MIN_WIDTH, maxBySurface);
+  const max = Math.min(MAX_WIDTH, maxBySurface);
+  return Math.max(min, Math.min(max, Math.round(Number(w) || DEFAULT_WIDTH)));
+}
+
+function fmtElapsed(ms) {
+  if (!Number.isFinite(ms) || ms < 0) return "—";
+  const total = Math.floor(ms / 1000);
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const sec = total % 60;
+  const two = (n) => String(n).padStart(2, "0");
+  return h > 0 ? `${h}:${two(m)}:${two(sec)}` : `${two(m)}:${two(sec)}`;
 }
 
 function tsOf(msg) {
@@ -201,87 +489,902 @@ function currentToolName(messages) {
   return "";
 }
 
-// ── 「任务总览」浮动按钮 ──────────────────────────────────────────────────────
+// ── 数据模型派生 ─────────────────────────────────────────────────────────────
 
-function buildLauncher() {
-  const btn = el("button", "ovs-launch");
-  btn.type = "button";
-  btn.dataset.ovsLauncher = "";
-  const icon = el("span", "ovs-launch-icon");
-  icon.innerHTML = ICON.list;
-  const label = el("span", "ovs-launch-label");
-  const badge = el("span", "ovs-launch-badge");
-  badge.hidden = true;
-  btn.append(icon, label, badge);
-  btn.addEventListener("click", () => void openTasksView());
-  refs = { icon, label, badge };
-  return btn;
+function activityParts() {
+  const runSubs = data.subagents.filter((x) => String(x?.status ?? "") === "running").length;
+  const runTasks = data.tasks.filter((x) => String(x?.state ?? "") === "running").length;
+  const approvals = data.approvals.length;
+  const mainRunning = data.progress.running && runSubs === 0 && runTasks === 0 ? 1 : 0;
+  return { runSubs, runTasks, approvals, mainRunning, total: runSubs + runTasks + approvals + mainRunning };
 }
 
-function renderLauncherLabels() {
+function activityCount() {
+  return activityParts().total;
+}
+
+function stateText(t, status) {
+  switch (status) {
+    case "running":
+      return t.subRunning;
+    case "completed":
+      return t.subCompleted;
+    case "failed":
+      return t.subFailed;
+    case "cancelled":
+      return t.subCancelled;
+    case "interrupted":
+      return t.subInterrupted;
+    default:
+      return status;
+  }
+}
+
+function taskStatusText(t, task) {
+  const st = String(task?.state ?? "");
+  const code = typeof task?.exitCode === "number" ? task.exitCode : null;
+  const codeSuffix = code !== null ? ` · ${t.exitCode(code)}` : "";
+  if (st === "running") return t.taskRunning;
+  if (st === "failed") return `${t.taskFailed}${codeSuffix}`;
+  if (st === "stopped") return `${t.taskStopped}${codeSuffix}`;
+  if (code !== null) return `${t.taskExited} · ${t.exitCode(code)}`;
+  return st === "exited" ? t.taskExited : st;
+}
+
+function subagentElapsedMs(sub) {
+  const start = Number(sub?.startedAt);
+  if (!Number.isFinite(start) || start <= 0) return NaN;
+  const status = String(sub?.status ?? "");
+  let end;
+  if (sub?.completedAt !== undefined && sub?.completedAt !== null) {
+    const raw = Number(sub.completedAt);
+    end = Number.isFinite(raw) && raw > 0 ? raw : NaN;
+  } else if (status === "running") {
+    end = Date.now();
+  }
+  if (!Number.isFinite(end) || end < start) return NaN;
+  return end - start;
+}
+
+function elapsedMs() {
+  if (data.progress.firstTs === null) return NaN;
+  const end = data.progress.running ? Date.now() : data.progress.lastTs ?? data.progress.firstTs;
+  return end - data.progress.firstTs;
+}
+
+// ── 构建 DOM ─────────────────────────────────────────────────────────────────
+
+function buildRoot() {
+  root = el("div", "ovs-root");
+  card = el("div", "ovs-card");
+  card.id = "ovs-card";
+  card.setAttribute("role", "complementary");
+  card.setAttribute("aria-label", s().title);
+  root.append(card);
+
+  const grip = el("div", "ovs-resize");
+  grip.setAttribute("role", "separator");
+  grip.setAttribute("aria-orientation", "vertical");
+  grip.tabIndex = 0;
+  card.append(grip);
+  refs.resize = grip;
+
+  // header
+  const head = el("div", "ovs-head");
+  refs.title = el("span", "ovs-title");
+  const actions = el("div", "ovs-head-actions");
+  refs.collapseBtn = el("button", "ovs-icon-btn ovs-collapse-btn");
+  refs.collapseBtn.type = "button";
+  refs.collapseBtn.innerHTML = ICON.collapse;
+  refs.collapseBtn.addEventListener("click", () => manualCollapse());
+  actions.append(refs.collapseBtn);
+  head.append(refs.title, actions);
+  card.append(head);
+
+  const body = el("div", "ovs-body");
+  card.append(body);
+
+  // quick nav
+  refs.nav = el("div", "ovs-nav");
+  refs.navButtons = {};
+  const navDefs = [
+    ["review", "review"],
+    ["docs", "book"],
+    ["files", "file"],
+    ["terminal", "terminal"],
+    ["browser", "browser"],
+    ["plugins", "plugins"],
+  ];
+  for (const [key, iconKey] of navDefs) {
+    const btn = el("button", "ovs-nav-row");
+    btn.type = "button";
+    btn.dataset.nav = key;
+    const icon = el("span", "ovs-nav-icon");
+    icon.innerHTML = ICON[iconKey];
+    const label = el("span", "ovs-nav-label");
+    const chev = el("span", "ovs-nav-chevron");
+    chev.innerHTML = ICON.chevron;
+    btn.append(icon, label, chev);
+    btn.addEventListener("click", () => runNavAction(key));
+    refs.navButtons[key] = { btn, label };
+    refs.nav.append(btn);
+  }
+  body.append(refs.nav);
+
+  // approvals
+  {
+    const sec = el("section", "ovs-sec");
+    sec.dataset.key = "approvals";
+    const hbtn = el("button", "ovs-sec-head");
+    hbtn.type = "button";
+    hbtn.setAttribute("aria-expanded", "false");
+    const icon = el("span", "ovs-sec-icon");
+    icon.innerHTML = ICON.warn;
+    const label = el("span", "ovs-sec-label");
+    const count = el("span", "ovs-count");
+    const ticks = el("span", "ovs-ticks");
+    ticks.setAttribute("aria-hidden", "true");
+    hbtn.append(icon, label, count, ticks);
+    hbtn.addEventListener("click", () => toggleSection("approvals"));
+    const list = el("div", "ovs-sec-body");
+    sec.append(hbtn, list);
+    refs.sections = refs.sections || {};
+    refs.sections.approvals = { sec, hbtn, label, count, list };
+    body.append(sec);
+  }
+
+  // context section: mirrors host's .session-context-surface content
+  {
+    const sec = el("section", "ovs-sec ovs-sec-context");
+    sec.dataset.key = "context";
+    const hbtn = el("button", "ovs-sec-head");
+    hbtn.type = "button";
+    hbtn.setAttribute("aria-expanded", "true");
+    const label = el("span", "ovs-sec-label");
+    const ticks = el("span", "ovs-ticks");
+    ticks.setAttribute("aria-hidden", "true");
+    hbtn.append(label, ticks);
+    hbtn.addEventListener("click", () => toggleSection("context"));
+    const wrap = el("div", "ovs-sec-body ovs-ctx-wrap");
+    wrap.addEventListener("click", forwardCloneClick);
+    wrap.addEventListener("keydown", forwardCloneKeydown);
+    sec.append(hbtn, wrap);
+    refs.contextSec = sec;
+    refs.contextHead = { hbtn, label };
+    refs.contextClone = wrap;
+    body.append(sec);
+  }
+
+  // sections: subagents / todos / tasks
+  for (const key of ["subagents", "todos", "tasks"]) {
+    const sec = el("section", "ovs-sec");
+    sec.dataset.key = key;
+    const hbtn = el("button", "ovs-sec-head");
+    hbtn.type = "button";
+    hbtn.setAttribute("aria-expanded", "false");
+    const label = el("span", "ovs-sec-label");
+    const count = el("span", "ovs-count");
+    const ticks = el("span", "ovs-ticks");
+    ticks.setAttribute("aria-hidden", "true");
+    hbtn.append(label, count, ticks);
+    hbtn.addEventListener("click", () => toggleSection(key));
+    const list = el("div", "ovs-sec-body");
+    if (key === "todos") {
+      const bar = el("div", "ovs-bar");
+      bar.setAttribute("aria-hidden", "true");
+      bar.hidden = true;
+      const fill = el("i");
+      bar.append(fill);
+      refs.sections[key] = { sec, hbtn, label, count, list, bar, barFill: fill };
+      sec.append(hbtn, bar, list);
+    } else {
+      refs.sections[key] = { sec, hbtn, label, count, list };
+      sec.append(hbtn, list);
+    }
+    body.append(sec);
+  }
+
+  // bottom progress section
+  const psec = el("section", "ovs-sec");
+  psec.dataset.key = "progress";
+  const pbody = el("div", "ovs-progress");
+  const pmain = el("div", "ovs-progress-main");
+  const porb = document.createElement("canvas");
+  porb.className = "ovs-orb";
+  porb.width = 96;
+  porb.height = 96;
+  porb.setAttribute("aria-hidden", "true");
+  const pinfo = el("div", "ovs-progress-info");
+  const pstate = el("div", "ovs-progress-state");
+  const psub = el("div", "ovs-progress-sub");
+  pinfo.append(pstate, psub);
+  const ptime = el("div", "ovs-progress-time");
+  pmain.append(porb, pinfo, ptime);
+  const pdots = el("div", "ovs-dots");
+  pdots.setAttribute("aria-hidden", "true");
+  const pdotNodes = [];
+  for (let i = 0; i < 28; i++) {
+    const d = document.createElement("i");
+    d.style.setProperty("--i", String(i));
+    pdots.append(d);
+    pdotNodes.push(d);
+  }
+  const pfoot = el("div", "ovs-progress-foot");
+  const ptools = el("span", "ovs-progress-tools");
+  const pcurrent = el("span", "ovs-progress-current");
+  pfoot.append(ptools, pcurrent);
+  pbody.append(pmain, pdots, pfoot);
+  psec.append(pbody);
+  card.append(psec); // fixed footer outside scrolling overview body
+  refs.progress = { sec: psec, orb: porb, state: pstate, sub: psub, time: ptime, dots: pdots, dotNodes: pdotNodes, tools: ptools, current: pcurrent };
+
+  // no-session hint
+  refs.noSession = el("div", "ovs-nosession");
+  body.append(refs.noSession);
+
+  // collapsed entry: only "概览" + running count badge
+  entry = el("button", "ovs-entry");
+  entry.type = "button";
+  entry.setAttribute("aria-controls", "ovs-card");
+  const eIcon = el("span", "ovs-entry-icon");
+  eIcon.innerHTML = ICON.entry;
+  const eLabel = el("span", "ovs-entry-label");
+  const eBadge = el("span", "ovs-entry-badge");
+  eBadge.hidden = true;
+  const eDot = el("span", "ovs-entry-dot");
+  const eCount = el("span", "ovs-entry-count");
+  eBadge.append(eDot, eCount);
+  entry.append(eIcon, eLabel, eBadge);
+  entry.addEventListener("click", () => manualOpen());
+  refs.entry = { btn: entry, label: eLabel, badge: eBadge, count: eCount };
+  root.append(entry);
+}
+
+function toggleSection(key) {
+  expandedSections[key] = !expandedSections[key];
+  applySectionExpanded();
+}
+
+function applySectionExpanded() {
+  for (const key of ["approvals", "subagents", "todos", "tasks"]) {
+    const sec = refs.sections?.[key];
+    if (!sec) continue;
+    const open = expandedSections[key] !== false;
+    sec.sec.dataset.open = open ? "true" : "false";
+    sec.hbtn.setAttribute("aria-expanded", open ? "true" : "false");
+  }
+  if (refs.contextSec && refs.contextHead) {
+    const open = expandedSections.context !== false;
+    refs.contextSec.dataset.open = open ? "true" : "false";
+    refs.contextHead.hbtn.setAttribute("aria-expanded", open ? "true" : "false");
+  }
+}
+
+function renderStaticLabels() {
   const t = s();
-  if (!launcher) return;
-  const locale = pickLocale();
-  if (locale === lastLocale) return;
-  lastLocale = locale;
-  refs.label.textContent = t.open;
-  launcher.title = t.openHint;
-  launcher.setAttribute("aria-label", t.openHint);
-  updateLauncherBadge();
+  if (lastLocale === pickLocale() && refs.title.textContent) return;
+  lastLocale = pickLocale();
+  refs.title.textContent = t.title;
+  refs.collapseBtn.setAttribute("aria-label", t.collapse);
+  refs.collapseBtn.title = t.collapse;
+  refs.resize.setAttribute("aria-label", t.resizeLabel);
+  refs.resize.title = t.resizeHint;
+  for (const key of ["review", "docs", "files", "terminal", "browser", "plugins"]) {
+    refs.navButtons[key].label.textContent = t[key];
+  }
+  for (const key of ["approvals", "subagents", "todos", "tasks"]) {
+    refs.sections[key].label.textContent = t[key];
+  }
+  refs.contextHead.label.textContent = t.context;
+  refs.entry.label.textContent = t.entry;
+  entry.title = t.openEntry;
+  entry.setAttribute("aria-label", t.openEntry);
+  card.setAttribute("aria-label", t.title);
 }
 
-function updateLauncherBadge() {
-  if (!refs.badge) return;
-  const runningSubs = state.subagents.filter((x) => String(x?.status ?? "") === "running").length;
-  const runningTasks = state.tasks.filter((x) => String(x?.state ?? "") === "running").length;
-  const total = runningSubs + runningTasks;
-  if (total > 0) {
-    refs.badge.hidden = false;
-    refs.badge.replaceChildren();
-    const dot = el("span", "ovs-launch-dot");
-    refs.badge.append(dot, el("span", "", String(total)));
-  } else if (state.progress.running) {
-    refs.badge.hidden = false;
-    refs.badge.replaceChildren(el("span", "ovs-launch-dot"));
-  } else {
-    refs.badge.hidden = true;
-    refs.badge.replaceChildren();
+// ── 渲染分区 ─────────────────────────────────────────────────────────────────
+
+function renderSections() {
+  const t = s();
+  refs.taskOutEl = null;
+
+  // approvals
+  {
+    const sec = refs.sections.approvals;
+    const list = data.approvals;
+    sec.sec.hidden = list.length === 0;
+    sec.count.textContent = String(list.length);
+    sec.list.textContent = "";
+    for (const item of list.slice(0, 30)) {
+      const row = el("div", "ovs-item ovs-approval");
+      row.dataset.kind = String(item.kind ?? "");
+      const dot = el("span", "ovs-dot");
+      const main = el("span", "ovs-item-main");
+      const title = el("span", "ovs-item-text", item.title || t.approvalKinds[item.kind] || t.approvals);
+      title.title = title.textContent;
+      main.append(title);
+      const kind = t.approvalKinds[item.kind] || item.kind || "";
+      const detail = item.detail ? ` · ${item.detail}` : "";
+      const sub = el("span", "ovs-item-sub", `${kind}${detail}`);
+      sub.title = `${kind}${detail}`;
+      main.append(sub);
+      row.append(dot, main, el("span", "ovs-approval-hint", t.approvalHint));
+      sec.list.append(row);
+    }
+  }
+
+  // subagents: running/failed shown; completed/cancelled summarized
+  {
+    const sec = refs.sections.subagents;
+    const all = data.subagents;
+    sec.sec.hidden = all.length === 0;
+    sec.count.textContent = String(all.length);
+    sec.list.textContent = "";
+    const active = all.filter((sub) => !["completed", "cancelled"].includes(String(sub.status ?? "")));
+    const done = all.filter((sub) => ["completed", "cancelled"].includes(String(sub.status ?? "")));
+    const buildRow = (sub) => {
+      const status = String(sub.status ?? "");
+      const row = el("div", "ovs-item");
+      row.dataset.state = status;
+      const dot = el("span", "ovs-dot");
+      const main = el("span", "ovs-item-main");
+      const name = String(sub.agentName ?? sub.name ?? sub.delegationId ?? "");
+      const text = el("span", "ovs-item-text", name);
+      text.title = name;
+      main.append(text);
+      const parts = [stateText(t, status)];
+      if (sub.modelId) parts.push(String(sub.modelId));
+      if (status === "running" && sub.activeTool) parts.push(String(sub.activeTool));
+      const subline = el("span", "ovs-item-sub", parts.filter(Boolean).join(" · "));
+      subline.title = subline.textContent;
+      main.append(subline);
+      const elMs = subagentElapsedMs(sub);
+      const meta = el("span", "ovs-item-meta", Number.isFinite(elMs) ? fmtElapsed(elMs) : "");
+      row.append(dot, main, meta);
+      if (status === "running" && sub.delegationId) {
+        const id = String(sub.delegationId);
+        const stopping = stoppingSubagents.has(id);
+        const actions = el("span", "ovs-item-actions");
+        const stopBtn = el("button", "ovs-row-btn", stopping ? t.stopping : t.stop);
+        stopBtn.type = "button";
+        stopBtn.disabled = stopping;
+        stopBtn.addEventListener("click", (ev) => {
+          ev.stopPropagation();
+          void stopSubagent(sub);
+        });
+        actions.append(stopBtn);
+        row.append(actions);
+      }
+      return row;
+    };
+    for (const sub of active.slice(0, 30)) sec.list.append(buildRow(sub));
+    if (done.length) {
+      const btn = el("button", "ovs-summary");
+      btn.type = "button";
+      btn.setAttribute("aria-expanded", historyOpen.subagents ? "true" : "false");
+      const chev = el("span", "ovs-nav-chevron");
+      chev.innerHTML = ICON.chevron;
+      btn.append(chev, el("span", "", t.completedSubs(done.length)));
+      btn.addEventListener("click", () => {
+        historyOpen.subagents = !historyOpen.subagents;
+        btn.setAttribute("aria-expanded", historyOpen.subagents ? "true" : "false");
+        hist.hidden = !historyOpen.subagents;
+      });
+      const hist = el("div", "ovs-hist");
+      hist.hidden = !historyOpen.subagents;
+      for (const sub of done.slice(0, 30)) hist.append(buildRow(sub));
+      sec.list.append(btn, hist);
+    }
+  }
+
+  // todos
+  {
+    const sec = refs.sections.todos;
+    const list = data.todos;
+    sec.sec.hidden = list.length === 0;
+    const done = list.filter((todo) => String(todo?.status ?? "") === "completed").length;
+    const cancelled = list.filter((todo) => String(todo?.status ?? "") === "cancelled").length;
+    const total = Math.max(0, list.length - cancelled);
+    sec.count.textContent = list.length ? `${Math.min(done, total)}/${total}` : "0";
+    if (sec.bar && sec.barFill) {
+      sec.bar.hidden = list.length === 0;
+      sec.barFill.style.width = total > 0 ? `${Math.round((done / total) * 100)}%` : "0%";
+    }
+    sec.list.textContent = "";
+    for (const todo of list.slice(0, 60)) {
+      const status = String(todo.status ?? "");
+      const st =
+        status === "completed"
+          ? "completed"
+          : status === "in_progress"
+            ? "in_progress"
+            : status === "cancelled"
+              ? "cancelled"
+              : "pending";
+      const row = el("div", "ovs-item");
+      row.dataset.state = st;
+      const box = el("span", "ovs-todo-box");
+      if (st === "completed") box.innerHTML = ICON.check;
+      const text = String(todo.content ?? todo.text ?? todo.title ?? "");
+      const textEl = el("span", "ovs-item-text", text);
+      textEl.title = text;
+      const main = el("span", "ovs-item-main");
+      main.append(textEl);
+      row.append(box, main);
+      const metaText = st === "in_progress" ? t.todoInProgress : st === "cancelled" ? t.todoCancelled : "";
+      if (metaText) row.append(el("span", "ovs-item-meta", metaText));
+      sec.list.append(row);
+    }
+  }
+
+  // background tasks: running/failed shown; exited/stopped summarized
+  {
+    const sec = refs.sections.tasks;
+    const all = data.tasks;
+    sec.sec.hidden = all.length === 0;
+    sec.count.textContent = String(all.length);
+    sec.list.textContent = "";
+    const active = all.filter((task) => ["running", "failed"].includes(String(task.state ?? "")));
+    const done = all.filter((task) => !["running", "failed"].includes(String(task.state ?? "")));
+    const buildRow = (task) => {
+      const state = String(task.state ?? "");
+      const taskId = String(task.id ?? "");
+      const isOpen = openTaskId !== null && openTaskId === taskId;
+      const wrap = el("div", "ovs-item ovs-task-item");
+      wrap.dataset.state = state;
+      wrap.dataset.expanded = isOpen ? "true" : "false";
+      const row = el("div", "ovs-task-row");
+      row.setAttribute("role", "button");
+      row.tabIndex = 0;
+      row.setAttribute("aria-expanded", isOpen ? "true" : "false");
+      const dot = el("span", "ovs-dot");
+      const main = el("span", "ovs-item-main");
+      const cmd = String(task.command ?? "").replace(/\s+/g, " ").trim() || taskId;
+      const text = el("span", "ovs-item-text", cmd);
+      text.title = cmd;
+      main.append(text, el("span", "ovs-item-sub", taskStatusText(t, task)));
+      const metaMs = Number(task.elapsedMs);
+      const meta = el("span", "ovs-item-meta", Number.isFinite(metaMs) ? fmtElapsed(metaMs) : "");
+      const chev = el("span", "ovs-nav-chevron");
+      chev.innerHTML = ICON.chevron;
+      row.append(dot, main, meta);
+      if (state === "running" && taskId) {
+        const stopping = stoppingTasks.has(taskId);
+        const actions = el("span", "ovs-item-actions");
+        const stopBtn = el("button", "ovs-row-btn", stopping ? t.stopping : t.stop);
+        stopBtn.type = "button";
+        stopBtn.disabled = stopping;
+        stopBtn.addEventListener("click", (ev) => {
+          ev.stopPropagation();
+          void stopTask(task);
+        });
+        actions.append(stopBtn);
+        row.append(actions);
+      }
+      row.append(chev);
+      const toggle = () => {
+        if (!taskId) return;
+        if (openTaskId === taskId) {
+          openTaskId = null;
+          renderSections();
+          return;
+        }
+        openTaskId = taskId;
+        renderSections();
+        if (!taskOutputs.has(taskId)) {
+          taskOutputs.set(taskId, { loading: true, error: false, text: "" });
+          updateTaskOutputEl();
+          void loadTaskOutput(taskId);
+        }
+      };
+      row.addEventListener("click", toggle);
+      row.addEventListener("keydown", (ev) => {
+        if (ev.target !== row) return;
+        if (ev.key === "Enter" || ev.key === " ") {
+          ev.preventDefault();
+          toggle();
+        }
+      });
+      wrap.append(row);
+      if (isOpen) {
+        const pre = el("pre", "ovs-task-out");
+        pre.setAttribute("role", "log");
+        pre.dataset.taskOut = taskId;
+        pre.textContent = taskOutputText(taskId, t);
+        refs.taskOutEl = pre;
+        wrap.append(pre);
+      }
+      return wrap;
+    };
+    for (const task of active.slice(0, 40)) sec.list.append(buildRow(task));
+    if (done.length) {
+      const btn = el("button", "ovs-summary");
+      btn.type = "button";
+      btn.setAttribute("aria-expanded", historyOpen.tasks ? "true" : "false");
+      const chev = el("span", "ovs-nav-chevron");
+      chev.innerHTML = ICON.chevron;
+      btn.append(chev, el("span", "", t.completedTasks(done.length)));
+      btn.addEventListener("click", () => {
+        historyOpen.tasks = !historyOpen.tasks;
+        btn.setAttribute("aria-expanded", historyOpen.tasks ? "true" : "false");
+        hist.hidden = !historyOpen.tasks;
+      });
+      const hist = el("div", "ovs-hist");
+      hist.hidden = !historyOpen.tasks;
+      for (const task of done.slice(0, 40)) hist.append(buildRow(task));
+      sec.list.append(btn, hist);
+    }
   }
 }
 
-async function openTasksView() {
-  if (!hostApi || typeof hostApi.dispatch !== "function") return false;
+function taskOutputText(id, t) {
+  const entryOut = taskOutputs.get(id);
+  if (!entryOut || entryOut.loading) return t.taskOutputLoading;
+  if (entryOut.error) return t.taskOutputError;
+  return entryOut.text || t.taskOutputEmpty;
+}
+
+function normalizeTaskOutput(res) {
+  let text = "";
+  if (typeof res === "string") {
+    text = res;
+  } else if (res && typeof res === "object") {
+    const stdout = typeof res.stdout === "string" ? res.stdout : "";
+    const stderr = typeof res.stderr === "string" ? res.stderr : "";
+    text = [stdout, stderr].filter(Boolean).join(stdout && stderr ? "\n" : "");
+    if (!text && typeof res.output === "string") text = res.output;
+  }
+  if (text.length > 20000) text = `…\n${text.slice(-20000)}`;
+  return text;
+}
+
+function updateTaskOutputEl() {
+  if (disposed) return;
+  const outEl = refs.taskOutEl;
+  if (outEl && outEl.isConnected && openTaskId !== null) {
+    const atBottom = outEl.scrollHeight - outEl.scrollTop - outEl.clientHeight <= 24;
+    const text = taskOutputText(openTaskId, s());
+    if (outEl.textContent !== text) outEl.textContent = text;
+    if (atBottom) outEl.scrollTop = outEl.scrollHeight;
+  }
+}
+
+async function loadTaskOutput(id) {
+  if (disposed || taskOutBusy) return;
+  taskOutBusy = true;
   try {
-    const res = await hostApi.dispatch("plugin.call", { method: "openTasks", args: {} });
-    return !(res && res.ok === false);
-  } catch (err) {
-    console.warn("[overview-sidebar] openTasks failed", err);
-    return false;
+    const res = await bridgeInvoke("backgroundTasksOutput", { id });
+    if (disposed) return;
+    taskOutputs.set(id, { loading: false, error: false, text: normalizeTaskOutput(res) });
+    if (openTaskId === id) updateTaskOutputEl();
+  } catch {
+    if (disposed) return;
+    taskOutputs.set(id, { loading: false, error: true, text: "" });
+    if (openTaskId === id) updateTaskOutputEl();
+  } finally {
+    taskOutBusy = false;
   }
 }
 
-// 把按钮贴在聊天区右上角（与宿主原有浮动卡片位置一致，避让工具栏 / 更新横幅）
-function layout() {
-  if (!launcher) return;
-  const surface = document.querySelector(".chat-surface");
-  if (!surface) {
-    launcher.style.display = "none";
+function maybeRefreshTaskOutput() {
+  if (openTaskId === null || taskOutBusy) return;
+  const task = data.tasks.find((x) => String(x?.id ?? "") === openTaskId);
+  if (task && String(task.state ?? "") === "running") void loadTaskOutput(openTaskId);
+}
+
+async function stopSubagent(sub) {
+  const id = String(sub?.delegationId ?? "");
+  const sid = data.sessionId;
+  if (!id || !sid || stoppingSubagents.has(id)) return;
+  stoppingSubagents.add(id);
+  renderSections();
+  try {
+    await bridgeInvoke("agentStopSubagents", { sessionId: sid, delegationIds: [id] });
+  } catch {
+    // ignore
+  } finally {
+    setTimeout(() => {
+      stoppingSubagents.delete(id);
+      if (disposed) return;
+      renderSections();
+      void refreshData();
+    }, 600);
+  }
+}
+
+async function stopTask(task) {
+  const id = String(task?.id ?? "");
+  if (!id || stoppingTasks.has(id)) return;
+  stoppingTasks.add(id);
+  renderSections();
+  try {
+    await bridgeInvoke("backgroundTasksStop", { id });
+  } catch {
+    // ignore
+  } finally {
+    setTimeout(() => {
+      stoppingTasks.delete(id);
+      if (disposed) return;
+      renderSections();
+      void refreshData();
+    }, 600);
+  }
+}
+
+// ── 进度 / 粒子球 / 点阵 ─────────────────────────────────────────────────────
+
+function orbShapeFromData() {
+  const runningSubs = data.subagents.some((x) => String(x?.status ?? "") === "running");
+  const runningTasks = data.tasks.some((x) => String(x?.state ?? "") === "running");
+  if (data.progress.running || runningSubs || runningTasks) {
+    if (runningSubs) return "connecting";
+    if (runningTasks) return "working";
+    return data.progress.toolCalls > 0 ? "working" : "searching";
+  }
+  if (data.progress.hasMessages) return "composing";
+  return "thinking";
+}
+
+function colorToRgba(value, alpha) {
+  const v = String(value || "").trim();
+  let r = 236;
+  let g = 236;
+  let b = 236;
+  const m = /^rgba?\(\s*([\d.]+)[,\s]+([\d.]+)[,\s]+([\d.]+)/i.exec(v);
+  if (m) {
+    r = Number(m[1]);
+    g = Number(m[2]);
+    b = Number(m[3]);
+  } else if (/^#[0-9a-f]{6}$/i.test(v)) {
+    r = parseInt(v.slice(1, 3), 16);
+    g = parseInt(v.slice(3, 5), 16);
+    b = parseInt(v.slice(5, 7), 16);
+  } else if (/^#[0-9a-f]{3}$/i.test(v)) {
+    r = parseInt(v.slice(1, 2) + v.slice(1, 2), 16);
+    g = parseInt(v.slice(2, 3) + v.slice(2, 3), 16);
+    b = parseInt(v.slice(3, 4) + v.slice(3, 4), 16);
+  }
+  return `rgba(${Math.round(r)},${Math.round(g)},${Math.round(b)},${Math.max(0, Math.min(1, alpha))})`;
+}
+
+function initOrb(canvas) {
+  if (!canvas) return;
+  const dots = [];
+  const N = 92;
+  for (let i = 0; i < N; i++) {
+    const y = 1 - (i / (N - 1)) * 2;
+    const r = Math.sqrt(Math.max(0, 1 - y * y));
+    const phi = i * Math.PI * (3 - Math.sqrt(5));
+    dots.push({
+      x: Math.cos(phi) * r,
+      y,
+      z: Math.sin(phi) * r,
+      seed: (i * 1.61803398875) % (Math.PI * 2),
+      size: 0.72 + ((i * 37) % 10) / 14,
+    });
+  }
+  const dpr = Math.min(2, window.devicePixelRatio || 1);
+  canvas.width = Math.round(48 * dpr);
+  canvas.height = Math.round(48 * dpr);
+  let reduced = false;
+  try {
+    reduced = !!window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches;
+  } catch {
+    reduced = false;
+  }
+  orb = {
+    canvas,
+    ctx: canvas.getContext("2d"),
+    dots,
+    shape: orbShapeFromData(),
+    raf: 0,
+    t0: performance.now(),
+    reduced,
+    fg: getComputedStyle(canvas).color || "#ececec",
+    accent: "#7fd88f",
+  };
+  drawOrbFrame(orb, 0);
+  if (reduced) return;
+  orb.loop = (now) => {
+    if (!orb || disposed) return;
+    orb.raf = 0;
+    if (document.hidden || !ui.expanded || activityCount() === 0) return;
+    drawOrbFrame(orb, (now - orb.t0) / 1000);
+    orb.raf = requestAnimationFrame(orb.loop);
+  };
+  syncOrbAnimation();
+}
+
+function syncOrbAnimation() {
+  if (!orb) return;
+  const run = !disposed && !document.hidden && ui.expanded && activityCount() > 0 && !orb.reduced && orb.loop;
+  if (run && !orb.raf) orb.raf = requestAnimationFrame(orb.loop);
+  else if (!run && orb.raf) { cancelAnimationFrame(orb.raf); orb.raf = 0; }
+}
+
+function destroyOrb() {
+  if (orb?.raf) cancelAnimationFrame(orb.raf);
+  orb = null;
+}
+
+function updateOrb() {
+  if (!orb) return;
+  const shape = orbShapeFromData();
+  if (orb.shape !== shape) {
+    orb.shape = shape;
+    try {
+      orb.fg = getComputedStyle(orb.canvas).color || orb.fg;
+    } catch {
+      // ignore
+    }
+    if (orb.reduced) drawOrbFrame(orb, 0);
+  }
+}
+
+function drawOrbFrame(o, t) {
+  const ctx = o.ctx;
+  const W = o.canvas.width;
+  const H = o.canvas.height;
+  if (!ctx || !W || !H) return;
+  ctx.clearRect(0, 0, W, H);
+  const cx = W / 2;
+  const cy = H / 2;
+  const R = W * 0.35;
+  const shape = o.shape;
+  let speed = 0.26;
+  let radius = 0.82;
+  let pulse = 0;
+  if (shape === "searching") {
+    speed = 0.95;
+    radius = 0.84;
+    pulse = 0.075;
+  } else if (shape === "working") {
+    speed = 1.55;
+    radius = 1.0;
+  } else if (shape === "composing") {
+    speed = 0.58;
+    radius = 1.04;
+    pulse = 0.03;
+  } else if (shape === "connecting") {
+    speed = 0.72;
+    radius = 1.0;
+  }
+  const glow = ctx.createRadialGradient(cx, cy, 0, cx, cy, R * 1.45);
+  glow.addColorStop(0, colorToRgba(o.accent, shape === "thinking" ? 0.04 : 0.13));
+  glow.addColorStop(1, colorToRgba(o.accent, 0));
+  ctx.fillStyle = glow;
+  ctx.fillRect(0, 0, W, H);
+
+  const rot = t * speed;
+  const cosR = Math.cos(rot);
+  const sinR = Math.sin(rot);
+  const tilt = 0.34 + (shape === "searching" ? Math.sin(t * 0.65) * 0.18 : 0);
+  const cosT = Math.cos(tilt);
+  const sinT = Math.sin(tilt);
+  const pts = [];
+  for (let i = 0; i < o.dots.length; i++) {
+    const d = o.dots[i];
+    const rr = R * radius * (1 + (pulse ? Math.sin(t * 2.2 + d.seed) * pulse : 0));
+    const x1 = d.x * cosR + d.z * sinR;
+    const z1 = -d.x * sinR + d.z * cosR;
+    const y2 = d.y * cosT - z1 * sinT;
+    const z2 = d.y * sinT + z1 * cosT;
+    const persp = 1 / (1.9 - z2 * 0.55);
+    pts.push({
+      sx: cx + x1 * rr * persp,
+      sy: cy + y2 * rr * persp,
+      z: z2,
+      alpha: 0.3 + Math.max(0, (z2 + 1) / 2) * 0.52,
+      i,
+    });
+  }
+  if (shape === "connecting") {
+    ctx.lineWidth = Math.max(1, W * 0.008);
+    for (let i = 0; i < pts.length; i += 9) {
+      const a = pts[i];
+      const b = pts[(i + 5) % pts.length];
+      ctx.strokeStyle = colorToRgba(o.accent, 0.2 + 0.16 * Math.max(0, a.z));
+      ctx.beginPath();
+      ctx.moveTo(a.sx, a.sy);
+      ctx.lineTo(b.sx, b.sy);
+      ctx.stroke();
+    }
+  }
+  const unit = (W / 96) * 1.35;
+  for (const pt of pts) {
+    const d = o.dots[pt.i];
+    const highlight =
+      (shape === "working" && (pt.i % 7 === 0 || Math.sin(t * 4 + d.seed) > 0.72)) ||
+      (shape === "composing" && Math.sin(t * 1.6 - d.y * 3) > 0.76) ||
+      (shape === "connecting" && pt.i % 9 === 0) ||
+      (shape === "thinking" && pt.i % 13 === 0);
+    const r = (pt.i % 9 === 0 ? 1.75 : unit) * d.size * (0.76 + 0.26 * Math.max(0, pt.z));
+    ctx.beginPath();
+    ctx.fillStyle = highlight ? colorToRgba(o.accent, 0.95) : colorToRgba(o.fg, pt.alpha * 0.82);
+    ctx.arc(pt.sx, pt.sy, Math.max(0.7, r), 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.beginPath();
+  ctx.fillStyle = shape === "thinking" ? colorToRgba(o.fg, 0.35) : colorToRgba(o.accent, 0.9);
+  ctx.arc(cx, cy, Math.max(1.4, W * 0.026), 0, Math.PI * 2);
+  ctx.fill();
+}
+
+function renderDotMatrix() {
+  const p = refs.progress;
+  if (!p?.dotNodes?.length) return;
+  const total = data.todos.filter((x) => String(x?.status ?? "") !== "cancelled").length;
+  const done = data.todos.filter((x) => String(x?.status ?? "") === "completed").length;
+  let frac = 0;
+  let indeterminate = false;
+  if (total > 0) frac = done / total;
+  else if (data.progress.running) indeterminate = true;
+  else if (data.progress.hasMessages) frac = 1;
+  p.dots.dataset.indeterminate = indeterminate ? "true" : "false";
+  const M = p.dotNodes.length;
+  const lit = Math.round(frac * M);
+  for (let i = 0; i < M; i++) {
+    p.dotNodes[i].classList.toggle("on", !indeterminate && i < lit);
+  }
+}
+
+function renderProgress() {
+  const t = s();
+  const p = refs.progress;
+  if (!p) return;
+  const running = data.progress.running;
+  const state = running ? "running" : data.progress.hasMessages ? "done" : "idle";
+  p.state.textContent = state === "running" ? t.running : state === "done" ? t.done : t.idle;
+  const parts = activityParts();
+  const subParts = [];
+  if (parts.runSubs) subParts.push(t.statusSubagents(parts.runSubs));
+  if (parts.runTasks) subParts.push(t.statusTasks(parts.runTasks));
+  if (running && data.progress.currentTool) subParts.push(String(data.progress.currentTool));
+  p.sub.textContent = subParts.join(" · ");
+  p.sub.title = subParts.join(" · ");
+  p.tools.textContent = t.toolCalls(data.progress.toolCalls);
+  p.time.textContent = t.elapsed(fmtElapsed(elapsedMs()));
+  p.current.textContent = running && data.progress.currentTool ? String(data.progress.currentTool) : "";
+  p.current.title = p.current.textContent;
+  refs.noSession.style.display = data.sessionId ? "none" : "";
+  refs.noSession.textContent = data.sessionId ? "" : t.noSession;
+  renderDotMatrix();
+  updateOrb();
+}
+
+function renderEntryBadge() {
+  const t = s();
+  const parts = activityParts();
+  if (!refs.entry) return;
+  refs.entry.label.textContent = t.entry;
+  entry.title = t.openEntry;
+  entry.setAttribute("aria-label", t.openEntry);
+  if (parts.total > 0) {
+    refs.entry.badge.hidden = false;
+    refs.entry.count.textContent = String(parts.total);
+    const warnOnly = parts.runSubs + parts.runTasks === 0 && parts.approvals > 0;
+    refs.entry.badge.dataset.tone = warnOnly ? "warn" : "run";
+    refs.entry.badge.title = t.runningCount(parts.total);
+  } else {
+    refs.entry.badge.hidden = true;
+    refs.entry.badge.removeAttribute("title");
+  }
+}
+
+function renderAll() {
+  renderStaticLabels();
+  renderEntryBadge();
+  if (!ui.expanded || document.hidden) {
+    syncOrbAnimation();
+    if (!document.hidden) layout();
     return;
   }
-  const rect = surface.getBoundingClientRect();
-  if (rect.width < 200 || rect.height < 160) {
-    launcher.style.display = "none";
-    return;
-  }
-  launcher.style.display = "";
-  const cs = getComputedStyle(surface);
-  const toolbar = parseFloat(cs.getPropertyValue("--ds-toolbar-height")) || 46;
-  const banner = parseFloat(cs.getPropertyValue("--update-banner-offset")) || 0;
-  const width = launcher.offsetWidth || 108;
-  const top = rect.top + toolbar + 12 + banner;
-  const left = Math.max(rect.left + 12, rect.right - 12 - width);
-  launcher.style.top = `${Math.round(top)}px`;
-  launcher.style.left = `${Math.round(left)}px`;
+  applySectionExpanded();
+  renderSections();
+  renderProgress();
+  syncContextClone();
+  syncOrbAnimation();
+  layout();
 }
 
 // ── 上下文镜像 ───────────────────────────────────────────────────────────────
@@ -299,12 +1402,6 @@ function ensureCid(node) {
 function pruneCtx(hostBody) {
   for (const [cid, node] of ctxEls) {
     if (!node || !node.isConnected || (hostBody && !hostBody.contains(node))) ctxEls.delete(cid);
-  }
-  if (ctxEls.size > 600) {
-    const keep = new Set();
-    const all = hostBody ? hostBody.querySelectorAll(CLICKABLE_SEL) : [];
-    for (const node of all) keep.add(ctxIds.get(node));
-    for (const cid of [...ctxEls.keys()]) if (!keep.has(cid)) ctxEls.delete(cid);
   }
 }
 
@@ -336,37 +1433,32 @@ function docPathFromContextRow(row) {
   return null;
 }
 
-function buildContextSnapshot() {
+function syncContextClone() {
+  if (disposed || !ui.expanded || document.hidden || !refs.contextSec || !refs.contextClone) return;
   const hostBody = document.querySelector(".session-context-surface .session-context-body");
   if (!hostBody) {
     pruneCtx(null);
-    return { html: "", hasContext: false };
+    refs.contextSec.hidden = true;
+    if (lastCtxHtml !== null) {
+      lastCtxHtml = null;
+      refs.contextClone.textContent = "";
+    }
+    return;
   }
+  refs.contextSec.hidden = false;
+  const html = hostBody.innerHTML;
+  if (html === lastCtxHtml && refs.contextClone.firstElementChild) return;
+  lastCtxHtml = html;
   pruneCtx(hostBody);
+
   const clone = hostBody.cloneNode(true);
-  for (const bad of clone.querySelectorAll("script,style,link,iframe,object,embed,meta,base")) bad.remove();
+  // 1) 先按同构节点顺序建立克隆映射（在删除/清洗之前，避免节点错位）
   const origList = [hostBody, ...hostBody.querySelectorAll("*")];
   const cloneList = [clone, ...clone.querySelectorAll("*")];
   const len = Math.min(origList.length, cloneList.length);
   for (let i = 0; i < len; i++) {
     const orig = origList[i];
     const node = cloneList[i];
-    for (const attr of [...node.attributes]) {
-      const name = attr.name.toLowerCase();
-      if (
-        name === "id" ||
-        name === "for" ||
-        name === "href" ||
-        name === "src" ||
-        name === "xlink:href" ||
-        name.startsWith("on") ||
-        name === "aria-controls" ||
-        name === "aria-labelledby" ||
-        name === "aria-describedby"
-      ) {
-        node.removeAttribute(attr.name);
-      }
-    }
     let clickable = false;
     try {
       clickable = orig.matches?.(CLICKABLE_SEL) === true;
@@ -380,12 +1472,333 @@ function buildContextSnapshot() {
     if (node.tagName === "A") node.setAttribute("role", "button");
     if (!node.hasAttribute("tabindex")) node.setAttribute("tabindex", "0");
   }
+  // 2) 清洗：移除可执行/外链内容与关联属性
+  for (const bad of clone.querySelectorAll("script,style,link,iframe,object,embed,meta,base")) bad.remove();
+  for (const node of [clone, ...clone.querySelectorAll("*")]) {
+    for (const attr of [...node.attributes]) {
+      const name = attr.name.toLowerCase();
+      if (
+        name === "id" ||
+        name === "for" ||
+        name === "href" ||
+        name === "src" ||
+        name === "srcset" ||
+        name === "poster" ||
+        name === "style" ||
+        name === "xlink:href" ||
+        name.startsWith("on") ||
+        name === "aria-controls" ||
+        name === "aria-labelledby" ||
+        name === "aria-describedby"
+      ) {
+        node.removeAttribute(attr.name);
+      }
+    }
+  }
   clone.removeAttribute("id");
-  clone.classList.add("ovs-ctx-host");
-  return {
-    html: clone.outerHTML,
-    hasContext: (clone.textContent || "").trim().length > 0,
+  clone.classList.add("ovs-ctx-clone");
+  refs.contextClone.textContent = "";
+  refs.contextClone.append(clone);
+}
+
+function forwardCloneClick(ev) {
+  if (disposed) return;
+  const target = ev.target instanceof Element ? ev.target.closest("[data-ovs-cid]") : null;
+  if (!target || !refs.contextClone?.contains(target)) return;
+  ev.preventDefault();
+  ev.stopPropagation();
+  const docPath = target.getAttribute("data-ovs-doc");
+  if (docPath) {
+    openDocumentPreview(docPath);
+    return;
+  }
+  const cid = target.getAttribute("data-ovs-cid") || "";
+  const orig = cid ? ctxEls.get(cid) : null;
+  if (orig && orig.isConnected) {
+    if (typeof orig.click === "function") orig.click();
+    else orig.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+    setTimeout(() => {
+      if (!disposed) void refreshData();
+    }, 140);
+  }
+}
+
+function forwardCloneKeydown(ev) {
+  if (ev.key !== "Enter" && ev.key !== " ") return;
+  const target = ev.target instanceof Element ? ev.target.closest("[data-ovs-cid]") : null;
+  if (!target || !refs.contextClone?.contains(target)) return;
+  ev.preventDefault();
+  forwardCloneClick(ev);
+}
+
+// ── 快捷入口 / 文档预览 ─────────────────────────────────────────────────────
+
+function findWorkTab(re) {
+  const tabs = [...document.querySelectorAll(".work-panel-tab-button")];
+  return (
+    tabs.find((btn) => {
+      const label = btn.querySelector(".work-panel-tab-label")?.textContent || btn.textContent || "";
+      return re.test(label) || re.test(btn.title || "");
+    }) || null
+  );
+}
+
+function openWorkTool(re, fallbackRe) {
+  const existing = findWorkTab(re);
+  if (existing) {
+    existing.click();
+    return;
+  }
+  const tryLaunch = (tries = 0) => {
+    const newTab = document.querySelector(".work-panel-new-tab");
+    if (!newTab) {
+      if (tries === 0) {
+        const toggle = [...document.querySelectorAll("button")].find((b) =>
+          /toggle side panel|work panel|工作面板|侧边面板/i.test(
+            `${b.getAttribute("aria-label") || ""} ${b.title || ""}`,
+          ),
+        );
+        if (toggle) {
+          toggle.click();
+          setTimeout(() => tryLaunch(1), 260);
+        }
+      }
+      return;
+    }
+    newTab.click();
+    setTimeout(() => {
+      const rows = [...document.querySelectorAll(".work-panel-launcher-row")];
+      const row =
+        rows.find((r) => re.test(r.textContent || "")) ||
+        (fallbackRe ? rows.find((r) => fallbackRe.test(r.textContent || "")) : null);
+      if (row) {
+        row.click();
+      } else {
+        document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      }
+    }, 140);
   };
+  tryLaunch();
+}
+
+/**
+ * 文档预览是独立插件 io.github.zhanxuan01qaq.document-preview：
+ * 只派发 pi-document-preview:open 窗口事件（detail { path }），由它的渲染层打开自己的工作面板标签。
+ * 若未检测到该插件，则退回宿主已有的工作面板「文档预览 / 文件」标签。
+ */
+function openDocumentPreview(path = "") {
+  const targetPath = String(path || "").trim();
+  const ready = !!document.documentElement?.hasAttribute(DOC_PREVIEW_READY_ATTR);
+  try {
+    window.dispatchEvent(new CustomEvent(DOC_PREVIEW_EVENT, { detail: { path: targetPath } }));
+  } catch {
+    // ignore
+  }
+  if (!ready) {
+    openWorkTool(/文档预览|document preview/i, /文件|files?|file manager/i);
+  }
+}
+
+function runNavAction(key) {
+  switch (key) {
+    case "docs":
+      openDocumentPreview("");
+      break;
+    case "review":
+      openWorkTool(/审查|review|changes?|更改|diff/i);
+      break;
+    case "files":
+      openWorkTool(/文件|files?|file manager/i);
+      break;
+    case "terminal":
+      openWorkTool(/终端|terminal/i);
+      break;
+    case "browser":
+      openWorkTool(/浏览器|browser/i);
+      break;
+    case "plugins": {
+      const nav = document.querySelector('[data-nav="plugins"]');
+      if (nav) nav.click();
+      break;
+    }
+    default:
+      break;
+  }
+}
+
+// ── 自动展开 / 折叠状态机 ───────────────────────────────────────────────────
+
+function clearCollapseTimer() {
+  if (ui.collapseTimer) {
+    clearTimeout(ui.collapseTimer);
+    ui.collapseTimer = 0;
+  }
+}
+
+function setExpanded(expanded) {
+  ui.expanded = !!expanded;
+  if (card) card.style.display = ui.expanded ? "" : "none";
+  if (entry) entry.style.display = ui.expanded ? "none" : "";
+  entry?.setAttribute("aria-expanded", ui.expanded ? "true" : "false");
+  if (ui.expanded) renderAll();
+  else syncOrbAnimation();
+}
+
+function syncAuto() {
+  if (disposed) return;
+  const activity = activityCount();
+  if (ui.mode === "manual-open") {
+    clearCollapseTimer();
+    if (!ui.expanded) setExpanded(true);
+    return;
+  }
+  if (ui.mode === "manual-collapsed") {
+    clearCollapseTimer();
+    if (activity === 0) {
+      // 当前活动已结束：解除手动抑制，下次出现新活动时可自动展开
+      ui.mode = "auto";
+    } else if (ui.expanded) {
+      setExpanded(false);
+    }
+    return;
+  }
+  // auto 模式
+  if (activity > 0) {
+    clearCollapseTimer();
+    if (!ui.expanded) setExpanded(true);
+    return;
+  }
+  if (!ui.expanded) {
+    clearCollapseTimer();
+    return;
+  }
+  // 所有任务 / 审批结束：延迟 3 秒自动折叠（仅 auto 模式且仍无活动时）
+  if (!ui.collapseTimer) {
+    ui.collapseTimer = setTimeout(() => {
+      ui.collapseTimer = 0;
+      if (disposed || ui.mode !== "auto" || activityCount() > 0) return;
+      setExpanded(false);
+    }, AUTO_COLLAPSE_DELAY);
+  }
+}
+
+function manualOpen() {
+  ui.mode = "manual-open";
+  clearCollapseTimer();
+  setExpanded(true);
+}
+
+function manualCollapse() {
+  ui.mode = activityCount() > 0 ? "manual-collapsed" : "auto";
+  clearCollapseTimer();
+  setExpanded(false);
+}
+
+// ── 定位与宽度 ───────────────────────────────────────────────────────────────
+
+function layout() {
+  if (!root) return;
+  const surface = document.querySelector(".chat-surface");
+  if (!surface) {
+    root.style.display = "none";
+    return;
+  }
+  const sRect = surface.getBoundingClientRect();
+  if (sRect.width < 120 || sRect.height < 120) {
+    root.style.display = "none";
+    return;
+  }
+  root.style.display = "";
+  const cs = getComputedStyle(surface);
+  const toolbar = parseFloat(cs.getPropertyValue("--ds-toolbar-height")) || 46;
+  const banner = parseFloat(cs.getPropertyValue("--update-banner-offset")) || 0;
+  const top = sRect.top + toolbar + 12 + banner;
+  const maxAllowed = Math.max(240, Math.min(MAX_WIDTH, Math.round(sRect.width - 24)));
+  const desired = customWidth !== null ? customWidth : DEFAULT_WIDTH;
+  const width = Math.max(Math.min(MIN_WIDTH, maxAllowed), Math.min(maxAllowed, Math.round(desired)));
+  const composer = document.querySelector(".composer-dock");
+  const bottom = composer ? composer.getBoundingClientRect().top : window.innerHeight - 120;
+  const maxH = Math.max(160, Math.round(bottom - top - 16));
+  const left = Math.round(sRect.right - 12 - width);
+  root.style.left = `${left}px`;
+  root.style.top = `${Math.round(top)}px`;
+  root.style.width = `${width}px`;
+  root.style.maxHeight = `${maxH}px`;
+}
+
+let dragState = null;
+
+function onResizePointerDown(ev) {
+  if (ev.button !== undefined && ev.button !== 0) return;
+  ev.preventDefault();
+  dragState = { pointerId: ev.pointerId, startWidth: root.getBoundingClientRect().width };
+  try {
+    ev.currentTarget.setPointerCapture(ev.pointerId);
+  } catch {
+    // ignore
+  }
+  document.documentElement.style.cursor = "col-resize";
+  window.addEventListener("pointermove", onResizePointerMove, true);
+  window.addEventListener("pointerup", onResizePointerUp, true);
+  window.addEventListener("pointercancel", onResizePointerUp, true);
+}
+
+function onResizePointerMove(ev) {
+  if (!dragState) return;
+  const surface = document.querySelector(".chat-surface");
+  if (!surface) return;
+  const sRect = surface.getBoundingClientRect();
+  const maxW = Math.max(240, Math.min(MAX_WIDTH, Math.round(sRect.width - 24)));
+  const width = Math.max(240, Math.min(maxW, Math.round(sRect.right - 12 - ev.clientX)));
+  customWidth = clampWidth(width);
+  layout();
+  ev.preventDefault();
+}
+
+function onResizePointerUp() {
+  if (!dragState) return;
+  const surface = document.querySelector(".chat-surface");
+  const sRect = surface ? surface.getBoundingClientRect() : null;
+  const maxW = sRect ? Math.max(240, Math.min(MAX_WIDTH, Math.round(sRect.width - 24))) : MAX_WIDTH;
+  if (customWidth !== null) {
+    customWidth = Math.max(Math.min(MIN_WIDTH, maxW), Math.min(maxW, customWidth));
+    saveWidth(customWidth);
+  }
+  endResizeDrag();
+  layout();
+}
+
+function endResizeDrag() {
+  if (!dragState) return;
+  dragState = null;
+  document.documentElement.style.cursor = "";
+  window.removeEventListener("pointermove", onResizePointerMove, true);
+  window.removeEventListener("pointerup", onResizePointerUp, true);
+  window.removeEventListener("pointercancel", onResizePointerUp, true);
+}
+
+function onResizeDoubleClick(ev) {
+  ev.preventDefault();
+  customWidth = null;
+  try {
+    localStorage.removeItem(WIDTH_KEY);
+  } catch {
+    // ignore
+  }
+  layout();
+}
+
+function onResizeKeyDown(ev) {
+  if (ev.key !== "ArrowLeft" && ev.key !== "ArrowRight") return;
+  ev.preventDefault();
+  const surface = document.querySelector(".chat-surface");
+  const sRect = surface ? surface.getBoundingClientRect() : null;
+  const maxW = sRect ? Math.max(240, Math.min(MAX_WIDTH, Math.round(sRect.width - 24))) : MAX_WIDTH;
+  const current = customWidth !== null ? customWidth : Math.round(root.getBoundingClientRect().width) || DEFAULT_WIDTH;
+  const next = Math.max(Math.min(MIN_WIDTH, maxW), Math.min(maxW, current + (ev.key === "ArrowLeft" ? 24 : -24)));
+  customWidth = next;
+  saveWidth(next);
+  layout();
 }
 
 // ── 数据采集 ─────────────────────────────────────────────────────────────────
@@ -405,6 +1818,12 @@ function normalizeTasks(res) {
   return Array.isArray(raw) ? raw : [];
 }
 
+function numOrNull(value) {
+  if (value === null || value === undefined || value === "") return null;
+  const n = Number(value);
+  return Number.isFinite(n) ? n : null;
+}
+
 function trimSubagent(sub) {
   if (!sub || typeof sub !== "object") return null;
   return {
@@ -413,8 +1832,8 @@ function trimSubagent(sub) {
     status: String(sub.status ?? ""),
     modelId: String(sub.modelId ?? "").slice(0, 120),
     activeTool: String(sub.activeTool ?? "").slice(0, 120),
-    startedAt: Number.isFinite(Number(sub.startedAt)) ? Number(sub.startedAt) : null,
-    completedAt: Number.isFinite(Number(sub.completedAt)) ? Number(sub.completedAt) : null,
+    startedAt: numOrNull(sub.startedAt),
+    completedAt: numOrNull(sub.completedAt),
   };
 }
 
@@ -426,8 +1845,8 @@ function trimTask(task) {
     command: String(task.command ?? "").slice(0, 400),
     state: String(task.state ?? ""),
     exitCode: typeof task.exitCode === "number" ? task.exitCode : null,
-    elapsedMs: Number.isFinite(Number(task.elapsedMs)) ? Number(task.elapsedMs) : null,
-    startedAt: Number.isFinite(Number(task.startedAt)) ? Number(task.startedAt) : null,
+    elapsedMs: numOrNull(task.elapsedMs),
+    startedAt: numOrNull(task.startedAt),
   };
 }
 
@@ -496,53 +1915,27 @@ function buildApprovals(interactive, plans) {
   return out;
 }
 
-async function pushSnapshot(force = false) {
-  if (disposed || !hostApi || typeof hostApi.dispatch !== "function") return;
-  const now = Date.now();
-  if (!force && now - lastPushAt < 120 && lastPushedJson) return;
-  const snap = {
-    sessionId: state.sessionId,
-    subagents: state.subagents,
-    todos: state.todos,
-    tasks: state.tasks,
-    approvals: state.approvals,
-    taskOutputs: state.taskOutputs,
-    context: buildContextSnapshot(),
-    progress: {
-      running: !!state.progress.running,
-      hasMessages: !!state.progress.hasMessages,
-      toolCalls: Number(state.progress.toolCalls) || 0,
-      firstTs: state.progress.firstTs ?? null,
-      lastTs: state.progress.lastTs ?? null,
-      elapsedMs: state.progress.elapsedMs ?? null,
-      currentTool: state.progress.currentTool || "",
-    },
-  };
-  const json = JSON.stringify(snap);
-  if (!force && json === lastPushedJson) return;
-  lastPushedJson = json;
-  lastPushAt = now;
-  try {
-    await hostApi.dispatch("plugin.call", { method: "pushTasksSnapshot", args: { snapshot: snap } });
-  } catch {
-    // 主进程不可用时静默：下次刷新会重试
-  }
-}
-
 async function refreshData() {
-  if (disposed || refreshingData) return;
+  if (disposed || document.hidden || refreshingData) return;
   refreshingData = true;
+  lastRefreshAt = Date.now();
   try {
     const sessionId = getActiveSessionId();
     const pd = window.piDesktop;
     if (!pd || typeof pd.invoke !== "function") {
-      state.bridgeOk = false;
-      state.sessionId = sessionId;
-      updateLauncherBadge();
+      data.bridgeOk = false;
+      data.sessionId = sessionId;
+      data.subagents = [];
+      data.todos = [];
+      data.tasks = [];
+      data.approvals = [];
+      data.progress = { running: false, hasMessages: false, toolCalls: 0, firstTs: null, lastTs: null, elapsedMs: null, currentTool: "" };
+      renderAll();
+      syncAuto();
       return;
     }
-    state.bridgeOk = true;
-    state.sessionId = sessionId;
+    data.bridgeOk = true;
+    data.sessionId = sessionId;
 
     const tasksPromise = bridgeInvoke("backgroundTasksList").catch(() => null);
     const subsPromise = sessionId
@@ -610,11 +2003,11 @@ async function refreshData() {
       session?.running === true ||
       session?.isRunning === true;
 
-    state.subagents = subagents;
-    state.todos = todos;
-    state.tasks = tasks;
-    state.approvals = buildApprovals(interRes, plansRes);
-    state.progress = {
+    data.subagents = subagents;
+    data.todos = todos;
+    data.tasks = tasks;
+    data.approvals = buildApprovals(interRes, plansRes);
+    data.progress = {
       running,
       hasMessages: messages.length > 0,
       toolCalls,
@@ -624,195 +2017,27 @@ async function refreshData() {
       currentTool: running ? currentToolName(messages) : "",
     };
 
-    // 已不存在的任务输出从快照里移除
-    const liveIds = new Set(tasks.map((t) => t.id));
-    for (const id of Object.keys(state.taskOutputs)) {
-      if (!liveIds.has(id)) delete state.taskOutputs[id];
+    const liveIds = new Set(tasks.map((task) => task.id));
+    for (const id of [...taskOutputs.keys()]) {
+      if (!liveIds.has(id)) taskOutputs.delete(id);
+    }
+    if (openTaskId !== null && !liveIds.has(openTaskId)) {
+      taskOutputs.delete(openTaskId);
+      openTaskId = null;
+    }
+    for (const id of [...stoppingSubagents]) {
+      if (!subagents.some((x) => String(x?.delegationId ?? "") === id)) stoppingSubagents.delete(id);
+    }
+    for (const id of [...stoppingTasks]) {
+      if (!tasks.some((x) => String(x?.id ?? "") === id && String(x?.state ?? "") === "running")) {
+        stoppingTasks.delete(id);
+      }
     }
 
-    updateLauncherBadge();
-    await pushSnapshot();
+    renderAll();
+    syncAuto();
   } finally {
     refreshingData = false;
-  }
-}
-
-// ── 命令执行（由任务总览视图经主进程队列下发） ────────────────────────────────
-
-function findWorkTab(re) {
-  const tabs = [...document.querySelectorAll(".work-panel-tab-button")];
-  return (
-    tabs.find((btn) => {
-      const label = btn.querySelector(".work-panel-tab-label")?.textContent || btn.textContent || "";
-      return re.test(label) || re.test(btn.title || "");
-    }) || null
-  );
-}
-
-function openWorkTool(re, fallbackRe) {
-  const existing = findWorkTab(re);
-  if (existing) {
-    existing.click();
-    return;
-  }
-  const tryLaunch = (tries = 0) => {
-    const newTab = document.querySelector(".work-panel-new-tab");
-    if (!newTab) {
-      if (tries === 0) {
-        const toggle = [...document.querySelectorAll("button")].find((b) =>
-          /toggle side panel|work panel|工作面板|侧边面板/i.test(
-            `${b.getAttribute("aria-label") || ""} ${b.title || ""}`,
-          ),
-        );
-        if (toggle) {
-          toggle.click();
-          setTimeout(() => tryLaunch(1), 260);
-        }
-      }
-      return;
-    }
-    newTab.click();
-    setTimeout(() => {
-      const rows = [...document.querySelectorAll(".work-panel-launcher-row")];
-      const row =
-        rows.find((r) => re.test(r.textContent || "")) ||
-        (fallbackRe ? rows.find((r) => fallbackRe.test(r.textContent || "")) : null);
-      if (row) {
-        row.click();
-      } else {
-        document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
-      }
-    }, 140);
-  };
-  tryLaunch();
-}
-
-function openDocumentPreview(path = "") {
-  const targetPath = String(path || "").trim();
-  const ready = !!document.documentElement?.hasAttribute(DOC_PREVIEW_READY_ATTR);
-  try {
-    window.dispatchEvent(new CustomEvent(DOC_PREVIEW_EVENT, { detail: { path: targetPath } }));
-  } catch {
-    // ignore
-  }
-  if (!ready) {
-    // 文档预览插件尚未加载 / 未安装：尝试打开它的空标签，否则退回文件管理器。
-    openWorkTool(/文档预览|document preview/i, /文件|files?|file manager/i);
-  }
-}
-
-function runNavAction(key) {
-  switch (key) {
-    case "docs":
-      openDocumentPreview("");
-      break;
-    case "review":
-      openWorkTool(/审查|review|changes?|更改|diff/i);
-      break;
-    case "files":
-      openWorkTool(/文件|files?|file manager/i);
-      break;
-    case "terminal":
-      openWorkTool(/终端|terminal/i);
-      break;
-    case "browser":
-      openWorkTool(/浏览器|browser/i);
-      break;
-    case "plugins": {
-      const nav = document.querySelector('[data-nav="plugins"]');
-      if (nav) nav.click();
-      break;
-    }
-    default:
-      break;
-  }
-}
-
-function normalizeTaskOutput(res) {
-  let text = "";
-  if (typeof res === "string") {
-    text = res;
-  } else if (res && typeof res === "object") {
-    const stdout = typeof res.stdout === "string" ? res.stdout : "";
-    const stderr = typeof res.stderr === "string" ? res.stderr : "";
-    text = [stdout, stderr].filter(Boolean).join(stdout && stderr ? "\n" : "");
-    if (!text && typeof res.output === "string") text = res.output;
-  }
-  if (text.length > 20000) text = `…\n${text.slice(-20000)}`;
-  return text;
-}
-
-async function runCommand(cmd) {
-  if (!cmd || typeof cmd !== "object") return;
-  switch (cmd.type) {
-    case "stopTask": {
-      const id = String(cmd.id ?? "");
-      if (!id) return;
-      try {
-        await bridgeInvoke("backgroundTasksStop", { id });
-      } catch {
-        // ignore
-      }
-      break;
-    }
-    case "stopSubagent": {
-      const id = String(cmd.id ?? "");
-      const sid = getActiveSessionId() || state.sessionId;
-      if (!id || !sid) return;
-      try {
-        await bridgeInvoke("agentStopSubagents", { sessionId: sid, delegationIds: [id] });
-      } catch {
-        // ignore
-      }
-      break;
-    }
-    case "taskOutput": {
-      const id = String(cmd.id ?? "");
-      if (!id) return;
-      try {
-        const res = await bridgeInvoke("backgroundTasksOutput", { id });
-        state.taskOutputs[id] = normalizeTaskOutput(res);
-      } catch {
-        state.taskOutputs[id] = "";
-      }
-      await pushSnapshot(true);
-      break;
-    }
-    case "nav": {
-      runNavAction(String(cmd.key ?? ""));
-      break;
-    }
-    case "openPreview": {
-      openDocumentPreview(String(cmd.path ?? ""));
-      break;
-    }
-    case "contextClick": {
-      const cid = String(cmd.cid ?? "");
-      const target = ctxEls.get(cid);
-      if (target && target.isConnected && typeof target.click === "function") {
-        target.click();
-        setTimeout(() => void refreshData(), 120);
-      }
-      break;
-    }
-    default:
-      break;
-  }
-}
-
-async function pollCommands() {
-  if (disposed || pollingCommands || !hostApi || typeof hostApi.dispatch !== "function") return;
-  if (document.hidden) return;
-  pollingCommands = true;
-  try {
-    const res = await hostApi.dispatch("plugin.call", { method: "pollCommands", args: {} });
-    const commands = Array.isArray(res?.commands) ? res.commands : [];
-    for (const cmd of commands) await runCommand(cmd);
-    if (commands.length) void refreshData();
-  } catch {
-    // ignore
-  } finally {
-    pollingCommands = false;
   }
 }
 
@@ -821,22 +2046,26 @@ async function pollCommands() {
 export async function onLoad(api) {
   hostApi = api || null;
   disposed = false;
-  lastPushedJson = "";
-  lastPushAt = 0;
+  customWidth = loadWidth();
   lastLocale = "";
+  lastCtxHtml = null;
+  ui.expanded = false;
+  ui.mode = "auto";
+  ui.collapseTimer = 0;
 
   styleEl = document.createElement("style");
   styleEl.setAttribute(STYLE_ATTR, "");
   styleEl.textContent = CSS;
   document.head.appendChild(styleEl);
 
-  launcher = buildLauncher();
-  document.body.appendChild(launcher);
-  renderLauncherLabels();
-  layout();
-
+  buildRoot();
+  document.body.appendChild(root);
+  refs.resize.addEventListener("pointerdown", onResizePointerDown);
+  refs.resize.addEventListener("dblclick", onResizeDoubleClick);
+  refs.resize.addEventListener("keydown", onResizeKeyDown);
   window.addEventListener("resize", layout);
   document.addEventListener("visibilitychange", onVisibility);
+  initOrb(refs.progress.orb);
 
   unsubEvents = [
     bridgeOn("backgroundTasksChanged", () => void refreshData()),
@@ -846,19 +2075,23 @@ export async function onLoad(api) {
     bridgeOn("plansChanged", () => void refreshData()),
   ].filter(Boolean);
 
+  renderStaticLabels();
+  renderAll();
+  setExpanded(false);
+  syncAuto(); // 初始有运行中的任务 / 子智能体 / 审批时自动展开
+
   void refreshData();
   refreshTimer = setInterval(() => {
-    if (disposed) return;
-    renderLauncherLabels();
-    layout();
-    void refreshData();
+    if (disposed || document.hidden) return;
+    const interval = ui.expanded || activityCount() > 0 ? REFRESH_MS : IDLE_REFRESH_MS;
+    if (Date.now() - lastRefreshAt >= interval) void refreshData();
   }, REFRESH_MS);
-  pollTimer = setInterval(() => {
-    if (!disposed) void pollCommands();
-  }, POLL_MS);
   tickTimer = setInterval(() => {
-    if (disposed) return;
+    if (disposed || document.hidden) return;
     layout();
+    if (!ui.expanded) return;
+    renderProgress();
+    maybeRefreshTaskOutput();
   }, TICK_MS);
 }
 
@@ -867,26 +2100,26 @@ export async function onUnload() {
 }
 
 function onVisibility() {
-  if (!document.hidden) {
-    void refreshData();
-    void pollCommands();
-  }
+  syncOrbAnimation();
+  if (!document.hidden) { renderAll(); void refreshData(); }
 }
 
 function cleanup() {
   disposed = true;
+  clearCollapseTimer();
   if (refreshTimer) {
     clearInterval(refreshTimer);
     refreshTimer = null;
-  }
-  if (pollTimer) {
-    clearInterval(pollTimer);
-    pollTimer = null;
   }
   if (tickTimer) {
     clearInterval(tickTimer);
     tickTimer = null;
   }
+  if (raf) {
+    cancelAnimationFrame(raf);
+    raf = 0;
+  }
+  destroyOrb();
   hostApi = null;
   window.removeEventListener("resize", layout);
   document.removeEventListener("visibilitychange", onVisibility);
@@ -898,21 +2131,32 @@ function cleanup() {
     }
   }
   unsubEvents = [];
-  if (launcher) {
-    launcher.remove();
-    launcher = null;
+  if (refs.resize) {
+    refs.resize.removeEventListener("pointerdown", onResizePointerDown);
+    refs.resize.removeEventListener("dblclick", onResizeDoubleClick);
+    refs.resize.removeEventListener("keydown", onResizeKeyDown);
   }
-  refs = {};
+  if (refs.contextClone) {
+    refs.contextClone.removeEventListener("click", forwardCloneClick);
+    refs.contextClone.removeEventListener("keydown", forwardCloneKeydown);
+  }
+  endResizeDrag();
+  lastCtxHtml = null;
+  openTaskId = null;
+  taskOutBusy = false;
+  taskOutputs.clear();
+  stoppingSubagents.clear();
+  stoppingTasks.clear();
   ctxEls.clear();
-  lastPushedJson = "";
-  lastPushAt = 0;
-  lastLocale = "";
-  state.sessionId = null;
-  state.subagents = [];
-  state.todos = [];
-  state.tasks = [];
-  state.approvals = [];
-  state.taskOutputs = {};
+  if (root) {
+    root.remove();
+    root = null;
+  }
+  card = null;
+  entry = null;
+  refs = {};
+  ui.expanded = false;
+  ui.mode = "auto";
   if (styleEl) {
     styleEl.remove();
     styleEl = null;

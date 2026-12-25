@@ -1,160 +1,183 @@
-# 会话概览侧栏 · 任务总览
+# 概览悬浮窗（overview-sidebar）
 
-PI-Desktop 右侧工作面板的「任务总览」插件：把当前会话的进度、审批、子智能体、待办、后台任务与会话上下文聚合到一个独立的 work panel 标签里。
+PI-Desktop 聊天区右上角的「概览」非模态悬浮窗插件：把当前会话的运行状态、快捷入口、审批、子智能体、待办、后台任务与会话上下文集中到一个可自动展开 / 折叠的小窗口里。
 
 - 插件 ID：`io.github.zhanxuan01qaq.overview-sidebar`
-- 版本：`0.3.0`
+- 版本：`0.4.0`
 - 仓库：<https://github.com/zhanxuan01QAQ/pi-desktop-overview-sidebar>
-- 拆分说明：0.3.0 起从本仓库拆出独立的文档预览插件 `io.github.zhanxuan01qaq.document-preview`（仓库 <https://github.com/zhanxuan01QAQ/pi-desktop-document-preview>）。本仓库只保留「任务总览」与宿主整合逻辑，不再包含文档预览视图、解析器或 `fs.read` 权限。
+- 定位：**只负责「概览」悬浮窗**。文档预览是独立插件 `io.github.zhanxuan01qaq.document-preview`（仓库 <https://github.com/zhanxuan01QAQ/pi-desktop-document-preview>，另行维护），本插件不包含任何预览代码、不申请 `fs.read`、不读取工作区文件。
+- 形态：聊天区右上角悬浮窗（不再是宿主工作面板里的一个视图），默认宽 332px，可拖拽调宽，带自动展开 / 自动折叠。
 
-## 功能
+## 截图
 
-- **独立「任务总览」工作面板视图**（`contributes.views` id `tasks`，`views/task-overview.html`）：
-  - 顶部会话徽标、运行中计数、「文档预览」与「立即刷新」按钮；
-  - **任务进度**：Canvas 粒子球（5 种状态形态：connecting / searching / working / composing / thinking，支持 `prefers-reduced-motion` 与页面隐藏暂停）+ 28 格点阵进度条；
-  - **快捷入口**：审查 / 文档预览 / 文件 / 终端 / 浏览器 / 插件；
-  - **审批**（只读）：权限请求 / 需要回答 / 计划待审批；
-  - **子智能体**：状态点 + 名称 + 状态 / 模型 / 当前工具 + 耗时，运行中可「停止」；
-  - **待办**：完成比进度条 + completed / in_progress / pending / cancelled 四态，无数据自动隐藏；
-  - **后台任务**：状态 / 退出码 / 耗时，点击展开输出（运行中刷新），运行中可「停止」；
-  - **会话上下文**：镜像宿主原「会话上下文」卡片（移除脚本 / 内联事件 / 链接地址 / id 与 aria 关联），点击镜像条目时在宿主原控件上转发点击；点击文档行时改为交给文档预览插件打开。
-- **聊天区右上角精简入口**：固定定位的「任务总览」胶囊按钮，带运行中子智能体 / 后台任务计数徽标；点击打开或复用任务总览标签。
-- **宿主组件整合**：隐藏宿主原本独立的 `.session-context-surface` 卡片与任务停靠条 `[data-testid="task-dock"]`，内容由本插件的任务总览分区展示（使用概览自己的样式，不复制宿主小部件 DOM）。
-- **低干扰**：任务总览视图每 700ms 从主进程读取快照；渲染层每 2s 采集并推送快照（仅在内容变化时发送），每 450ms 轮询命令队列；无活动会话时显示「暂无活动会话」。
+> 下列截图来自本地 mock 预览环境，用于说明布局与组件；真实 PI-Desktop 宿主外观（字体、间距、主题色）可能略有差异。
 
-### 与文档预览插件的协作
-
-文档预览已拆成独立插件。点击任务总览里的「文档预览」快捷入口或会话上下文里的文档行时：
-
-1. 任务总览视图调用本插件主进程 `ovsTasks.openPreview`（工作区相对路径，可为空；空路径打开空预览页）；
-2. 主进程把 `{ type: "openPreview", path }` 放进命令队列；
-3. 渲染层轮询到命令后派发窗口事件 `pi-document-preview:open`，`detail` 为 `{ path }`；
-4. 已安装的 `文档预览` 插件渲染层监听该事件，调用它自己的 `openPreview`，打开独立「文档预览」标签并加载该文件；
-5. 如果文档预览插件尚未就绪（渲染层没有设置 `data-pi-document-preview-ready` 标记），渲染层会退回到工作面板标签启动器尝试打开「文档预览」/「文件管理器」。
-
-> 想让文档在右侧面板里预览，请同时安装 **文档预览 0.1.0+**（`io.github.zhanxuan01qaq.document-preview`）。本插件只负责发出打开请求，不读取文件内容。
-
-## 安装
-
-1. 在 PI-Desktop 打开插件页 →「安装插件包」，选择 Release 中的 `io.github.zhanxuan01qaq.overview-sidebar-0.3.0.piplug`（或在本地 `PluginPack("overview-sidebar")` 后安装 `dist/` 里的包）。
-2. 授权以下权限：
-   - `renderer.extension`：在宿主窗口中注入浮动「任务总览」按钮与少量样式，调用 `window.piDesktop.invoke` 采集本地会话数据，并隐藏宿主原「会话上下文」卡片与任务停靠条；
-   - `ui.view`：注册右侧工作面板的「任务总览」视图。
-   - **不再申请 `fs.read`**；不读取 / 不写入工作区文件。
-3. 如需文档预览，再安装独立插件 `文档预览`（`io.github.zhanxuan01qaq.document-preview`）。
-4. 如果此前装过 0.2.0（含内置文档预览视图），升级到本版本会移除旧 `preview` 视图与文件读取权限；旧版 `文档预览` 标签由新插件替代。
-
-## 使用
-
-| 入口 | 行为 |
+| 文件 | 内容 |
 | --- | --- |
-| 聊天区右上角「任务总览」按钮 | `plugin.call("openTasks")` → 主进程 `pi.ui.revealView({ viewId: "tasks" })`，在右侧工作面板打开 / 复用任务总览标签 |
-| 工作面板标签启动器 | 直接选择「任务总览」 |
-| 任务总览里的「文档预览」按钮 | 调用 `ovsTasks.openPreview` → 跨插件事件交给文档预览插件（不传路径，打开空预览页 / 文件管理器入口） |
-| 会话上下文里的文档文件名（`.pdf/.docx/.doc/.xlsx/.csv/.tsv/.md/.markdown/.txt/.odt/.rtf/.pptx`） | 从行 `title` 的 `root · path` 或 `.session-context-text > span` 提取工作区相对路径，调用 `ovsTasks.openPreview` 带路径交给文档预览插件 |
-| 快捷入口：审查 / 文件 / 终端 / 浏览器 | 写入主进程命令队列 `ovsTasks.nav`，渲染层优先切到工作面板已有的对应标签；没有则打开 `.work-panel-new-tab` 启动器并点击匹配行；面板未打开时先尝试展开侧栏 |
-| 快捷入口：插件 | 点击宿主 `[data-nav="plugins"]` |
-| 子智能体 / 后台任务「停止」 | `ovsTasks.stopSubagent` / `ovsTasks.stopTask` → 主进程队列 → 渲染层调用 `window.piDesktop.invoke("agentStopSubagents", { sessionId, delegationIds: [id] })` / `backgroundTasksStop` |
-| 后台任务展开输出 | `ovsTasks.requestOutput` → 渲染层调用 `backgroundTasksOutput` 并把输出写回快照（运行中每秒刷新，错误静默） |
-| 会话上下文普通条目 | `ovsTasks.contextClick` 带条目 cid → 渲染层点击宿主原元素，并 120ms 后刷新快照 |
+| `docs/overview.jpg` | 原版概览悬浮窗（332px 紧凑布局）与独立的「文档预览」标签同时打开 |
+| `docs/overview-bottom.jpg` | 概览下半部分：子智能体 / 待办 / 后台任务 / 底部实时运行状态 |
+| `docs/overview-collapsed.jpg` | 折叠后的「概览」入口胶囊与运行数量徽标 |
 
-## 架构
+## 功能特性
+
+### 视觉基准（以 0.2.0 原版概览窗为参照）
+
+- 标题栏：「概览」+ 收起按钮。
+- **快捷入口**：审查 / 文档 / 文件 / 终端 / 浏览器 / 插件。
+- **会话上下文**：镜像宿主的「会话上下文」卡片内容，点击条目会转发回宿主原控件；文档行改为交给文档预览插件打开。
+- **审批**（只读）：权限请求 / 需要回答 / 计划待审批，只提示「在对话中处理」，不提供同意 / 拒绝按钮。
+- **子智能体**：状态点 + 名称 + 状态 / 模型 / 当前工具 + 耗时，运行中可「停止」。
+- **待办**：完成比进度条 + completed / in_progress / pending / cancelled 四态，无数据时自动隐藏。
+- **后台任务**：状态 / 退出码 / 耗时，点击展开输出（运行中刷新），运行中可「停止」。
+- **底部实时任务状态**：Canvas 粒子球（5 种状态形态，支持 `prefers-reduced-motion` 与页面隐藏暂停）+ 28 格点阵 + 工具调用数 / 用时 / 当前工具。
+
+### 已完成项摘要
+
+- 子智能体与后台任务的**运行 / 失败**条目始终显示；
+- 已完成 / 已结束的历史条目折叠为「已完成 N 项」（子智能体）与「已完成/已结束 N 项」（后台任务）摘要行，点击即可展开查看历史。
+
+### 宽度调整
+
+- 默认宽度 332px（约 320–340px 的紧凑布局）；
+- 拖拽悬浮窗左边缘调宽，范围 300–420px；
+- 双击把手恢复到 332px；
+- 聚焦把手后可用 ←/→ 微调宽度；
+- 宽度保存在 `localStorage` 的 `pi.overviewSidebar.width`。
+
+### 宿主整合
+
+- 隐藏宿主自带的「会话上下文」卡片（`.session-context-surface` / `.session-context-toggle`）与聊天框上方任务停靠条（`[data-testid="task-dock"]`），内容由概览分区承载，使用概览自己的样式，不复制宿主小部件 DOM。
+- 自动展开 / 折叠只改变界面，不停止任何任务、不发起模型请求。
+
+## 自动展开与折叠规则
+
+悬浮窗有三种界面状态：`auto`（自动）、`manual-open`（手动展开）、`manual-collapsed`（手动折叠）。
+
+| 状态 | 进入方式 | 行为 | 离开方式 |
+| --- | --- | --- | --- |
+| `auto` | 加载后默认；`manual-collapsed` 下活动全部结束时回到此状态 | 存在运行中的后台任务、运行中的子智能体或待处理审批时自动展开 | 用户点击入口胶囊 → `manual-open`；用户点击收起按钮 → `manual-collapsed` |
+| `manual-open` | 用户点击「概览」入口胶囊 | 始终展开，即使当前没有任何任务也保持打开 | 用户点击收起按钮 → `manual-collapsed` |
+| `manual-collapsed` | 用户点击收起按钮 | 保持折叠；若当前仍有活动，任务状态更新不会反复弹出，等活动全部结束后恢复自动模式 | 活动全部结束 → `auto`（下次出现新活动可再次自动展开） |
+
+补充：
+
+- 所有任务 / 审批结束后延迟 3 秒自动折叠，只保留「概览」入口胶囊和运行数量徽标。
+- 徽标：无活动时隐藏；仅有待审批（没有运行中的后台任务 / 子智能体）时以警示色显示。
+- 空闲时手动折叠不影响下次新活动自动展开（折叠抑制只对当前这一轮活动生效）。
+
+## 文档预览协作
+
+本插件**不提供**任何文档预览功能，也不读取文件内容。协作方式：
+
+1. 点击「文档」快捷入口，或点击会话上下文中的文档行（按扩展名识别 `pdf` / `docx` / `xlsx` / `csv` / `tsv` / `md` / `txt` 等）；
+2. 渲染层派发窗口事件 `pi-document-preview:open`，`detail` 为 `{ path }`——`path` 是工作区相对路径，空字符串表示打开一个空文档预览；
+3. 已安装的独立文档预览插件监听该事件，在它自己的 WorkPanel 标签中打开文档；
+4. 概览悬浮窗保持原有的展开 / 折叠状态，不关闭、也不改变后台任务；
+5. 回退：若未检测到文档预览插件（`document.documentElement` 上没有 `data-pi-document-preview-ready` 属性），则退化为尝试打开宿主工作面板的「文档预览」/「文件」标签。
+
+> 想在右侧面板里真正看到文档，请同时安装独立插件 **文档预览**（`io.github.zhanxuan01qaq.document-preview`，仓库 <https://github.com/zhanxuan01QAQ/pi-desktop-document-preview>）。本仓库的本文档不负责预览功能，也请勿在此仓库提交预览相关问题。
+
+## 安装与首次使用
+
+1. 在 PI-Desktop 打开插件页 →「安装插件包」→ 选择 `dist/io.github.zhanxuan01qaq.overview-sidebar-0.4.0.piplug`。
+2. 只需授权一项权限：**渲染层扩展（`renderer.extension`）**。本版本不再申请 `ui.view`，也不再申请 `fs.read`，`manifest.json` 中不再声明 `views` / `ui.view` / `rendererActions` / `rendererCallMethods` / `fs`。
+3. 可选：如需在右侧面板预览文档，再单独安装文档预览插件 `io.github.zhanxuan01qaq.document-preview`。
+4. 首次使用：悬浮窗会在存在运行中任务 / 子智能体 / 待处理审批时自动展开；空闲时只显示聊天区右上角的「概览」入口胶囊，点击即可手动展开。
+
+从 0.3.0 升级：旧的「任务总览」工作面板视图与主进程数据通道会被移除，概览回到悬浮窗形态；已安装的独立文档预览插件无需改动。
+
+## 架构与数据流
 
 ```text
 宿主窗口（PI-Desktop 渲染进程）
-├─ renderer/overview.mjs      浮动「任务总览」按钮、DOM 采集、快照推送、命令执行、隐藏宿主上下文卡片 / 任务停靠条
-│   ├─ window.piDesktop.invoke：subagentsList / todosGet / backgroundTasksList / sessionGet / pendingInteractive / plansPending / backgroundTasksOutput
-│   ├─ window.piDesktop.invoke：backgroundTasksStop / agentStopSubagents（仅用户点击「停止」时）
-│   └─ plugin.call：openTasks / pushTasksSnapshot / pollCommands
-├─ 主进程 main.js            快照存储与命令队列（onPanelInvoke：ovsTasks.*）
-└─ 工作面板视图 views/task-overview.*   只读快照、本地 Canvas 粒子球与点阵、发起 ovsTasks.* 操作
-    └─ 跨插件窗口事件 pi-document-preview:open ──▶ 文档预览插件渲染层（独立仓库）
+└─ renderer/overview.mjs            概览悬浮窗本体：采集、渲染、注入 DOM 与样式
+   ├─ 只读调用 window.piDesktop 本地桥接：
+   │    subagentsList / todosGet / backgroundTasksList / sessionGet /
+   │    pendingInteractive / plansPending / backgroundTasksOutput
+   ├─ 仅在用户点击「停止」时：
+   │    backgroundTasksStop / agentStopSubagents
+   ├─ 点击上下文非文档行 → 转发为宿主原元素点击
+   └─ 文档打开 → 派发窗口事件 pi-document-preview:open（detail { path }）
+                    ──▶ 独立文档预览插件渲染层（另一仓库）
+
+主进程 main.js                      只保留 onLoad / onUnload 生命周期空实现
 ```
 
-- **快照**：主进程 `acceptTaskSnapshot` 规范化数组（最多 60 项）、任务输出（最多 20000 字符，保留尾部）、上下文 HTML（最多 400000 字符）；`updatedAt` 为接收时间。
-- **命令队列**：最多 60 条；视图操作写队列，渲染层每 450ms 调用 `plugin.call("pollCommands")` 取走执行。
-- **关闭标签**：只影响界面；渲染层仍持续采集快照，任务仍由宿主运行；重新打开任务总览可立即看到最新状态。
+- **没有独立视图 iframe**：概览直接在当前窗口里注入自己的 DOM 与样式，不注册 WorkPanel 视图。
+- **没有主进程数据通道**：不再有快照存储 / 命令队列 / `plugin.call` 往返，也不再有任何 `views/*.html` 页面。
+- **不污染宿主状态**：只读调用本地桥接并镜像宿主 DOM 文本，不直接修改宿主 React 状态；所有可写操作都通过宿主自带桥接接口（停止任务 / 停止子智能体）或转发点击完成。
 
-## 权限与安全
+## 权限与隐私说明
 
 | 权限 | 用途 |
 | --- | --- |
-| `renderer.extension` | 注入浮动「任务总览」按钮和样式；通过 `window.piDesktop.invoke` 读取当前会话本地数据；隐藏宿主原「会话上下文」卡片与任务停靠条；派发跨插件文档打开事件；模拟点击宿主快捷入口 / 上下文控件 |
-| `ui.view` | 注册右侧工作面板视图 `tasks`（`views/task-overview.html`） |
+| `renderer.extension` | 在宿主窗口中注入概览悬浮窗 DOM 与样式；只读调用 `window.piDesktop` 本地桥接采集当前会话数据；隐藏宿主的会话上下文卡片与任务停靠条；派发文档打开事件与转发点击。 |
 
-- 不联网、不读取供应商密钥、不发模型请求、不读写工作区文件；不发任何新的模型调用。
-- 不直接修改宿主 React 状态：只注入自己的 DOM 与样式，通过宿主自带的 `window.piDesktop.invoke` 通道读取数据；点击快捷入口时模拟点击宿主已有按钮。
-- 快照上下文 HTML 在渲染层构建时移除 `script/style/link/iframe/object/embed/meta/base` 以及 `id/for/href/src/xlink:href/on*/aria-controls/aria-labelledby/aria-describedby`，视图再在隔离页面中展示。
-- 任务总览视图是隔离页面（无 Node、无文件系统权限），只通过 `window.pluginBridge` 调用本插件 `ovsTasks.*` 通道。
-- 卸载时移除浮动按钮、样式与事件订阅，恢复宿主原本隐藏的「会话上下文」卡片与任务停靠条显示。
+- 只读本地桥接：`subagentsList` / `todosGet` / `backgroundTasksList` / `sessionGet` / `pendingInteractive` / `plansPending` / `backgroundTasksOutput`；仅当用户点击「停止」时才调用 `backgroundTasksStop` / `agentStopSubagents`。
+- **不联网**、**不读写工作区文件**、**不申请 `fs.read`**、**不读取供应商密钥**、**不发起模型请求**、不直接改宿主 React 状态。
+- 会话上下文镜像的安全清理：构建镜像 HTML 时移除 `script` / `style` / `link` / `iframe` 等可执行或外链元素，移除内联事件处理器（`on*`）与 `href` / `src` / `id` / `aria-*` 关联，`style` 属性中若含 `url(` / `expression(` / `@import` 则整条属性被移除；点击镜像条目时转发为宿主原控件的点击，上下文内容仍作用于宿主真实控件。
+- 卸载时移除全部注入的 DOM、样式与事件订阅，并恢复宿主原本隐藏的会话上下文卡片与任务停靠条。
 
-## 依赖的宿主接口 / 选择器（基于 PI-Desktop 0.25.1 核对）
+## 已知限制
 
-- 工作面板：`.work-panel-tab-button` + `.work-panel-tab-label`、`.work-panel-new-tab`、`.work-panel-launcher-row`
-- 活动会话：`.session-pane[data-visible="true"][data-session-pane]`
-- 会话上下文：`.session-context-surface > .session-context-card > .session-context-body`，行 `.session-context-row`（`title` / `.session-context-text > span`），toolbar 开关 `.session-context-toggle`
-- 任务停靠条：`.composer-dock .composer-stack [data-testid="task-dock"]`
-- 运行中判断：`.composer-stop-all-btn` 或 `.composer-shell button[aria-label*="停止" / "Stop"]`
-- 本地桥接 key：`subagentsList`、`todosGet`、`backgroundTasksList`、`sessionGet`、`pendingInteractive`、`plansPending`、`backgroundTasksOutput`、`backgroundTasksStop`、`agentStopSubagents`
-- 插件桥接：`window.piDesktop.invoke` / `window.piDesktop.on`，`plugin.call`、`pi.ui.revealView({ viewId: "tasks" })`
-- 跨插件事件：`pi-document-preview:open`（detail `{ path }`），就绪标记 `data-pi-document-preview-ready`
-
-宿主升级后若上述选择器 / 通道 / 事件约定变化，需要同步调整 `renderer/overview.mjs`、`main.js` 与文档预览插件的渲染层。
+- 仅渲染层实现：依赖宿主当前 DOM 结构与 `window.piDesktop` 本地桥接通道，宿主大版本升级后选择器 / 通道名可能变化，需要同步更新 `renderer/overview.mjs`。
+- 会话上下文的文档行识别基于扩展名（`title` 或 `.session-context-text` 文本中的常见文档扩展名）；其他文件类型按普通宿主控件转发点击。
+- 审批为只读展示，必须在对话中处理。
+- 文档预览依赖独立插件；未安装时只能退化为打开宿主工作面板的「文档预览」/「文件」标签，无法真正预览内容。
+- 概览只镜像宿主已渲染的会话上下文内容，宿主折叠 / 未加载该卡片时镜像可能为空。
+- `docs/*.jpg` 为本地 mock 环境截图，真实宿主外观可能略有差异。
 
 ## 文件结构
 
 ```text
 overview-sidebar/
-├─ manifest.json                 插件清单（0.3.0，仅 tasks 视图）
-├─ main.js                       主进程：快照、命令队列、ovsTasks.*、openTasks
-├─ renderer/overview.mjs         渲染层：浮动按钮、采集快照、执行命令、隐藏宿主组件、跨插件事件
-├─ views/
-│  ├─ task-overview.html         任务总览视图
-│  ├─ task-overview.css          视图样式（粒子球 / 点阵 / 各分区）
-│  └─ task-overview.js           视图逻辑（只读状态 + Canvas 粒子球）
-├─ README.md
-├─ LICENSE
-└─ .gitignore
+├─ manifest.json                 插件清单（0.4.0：仅 renderer + renderer.extension，无 views / fs）
+├─ main.js                       主进程：仅 onLoad / onUnload 生命周期空实现
+├─ renderer/overview.mjs         渲染层：概览悬浮窗（采集、渲染、自动展开/折叠、宽度调节、文档事件）
+├─ README.md                     本文件
+├─ LICENSE                       MIT
+├─ docs/
+│  ├─ overview.jpg               悬浮窗 + 独立文档预览标签（mock 截图）
+│  ├─ overview-bottom.jpg        下半部分：子智能体 / 待办 / 后台任务 / 底部实时状态
+│  └─ overview-collapsed.jpg     折叠后的「概览」入口与徽标
+└─ dist/
+   └─ io.github.zhanxuan01qaq.overview-sidebar-0.4.0.piplug   可分发的插件包
 ```
 
-## 已知边界
+## 更新日志摘要
 
-- 依赖宿主的内部 DOM 选择器与桥接通道（见上表）；PI-Desktop 升级若改类名 / 通道名需要同步更新。
-- 「审批」只读展示，需要在对话中处理；不提供同意 / 拒绝按钮。
-- 文档预览需要单独安装 `文档预览` 插件；未安装时任务总览仍正常显示，但点击文档行只会在启动器 / 文件管理器层面尝试降级，不能打开预览。
-- 会话上下文中的文档行识别基于 `title`（`root · path`）或 `.session-context-text` 文本中的常见文档扩展名；其他文件类型仍按普通宿主控件转发点击。
-- 0.3.0 已在模拟宿主中通过任务总览与文档预览双插件端到端测试（快照、命令队列、停止 / 输出、上下文行、文档打开事件、文件管理器按钮）；尚未在真实 PI-Desktop 0.25.1 里做最终安装实测。
+### 0.4.0
 
-## 更新记录
+- 右侧「概览」恢复为聊天区右上角的**非模态悬浮窗**：不再是 WorkPanel 视图，`manifest.json` 移除 `views` / `ui.view` / `rendererActions` / `rendererCallMethods` / `fs`，主进程 `main.js` 只保留 `onLoad` / `onUnload` 空实现；删除 0.3.0 的 `views/task-overview.*` 视图文件与 `ovsTasks.*` 主进程通道。
+- 新增悬浮窗**自动展开 / 折叠**（auto / manual-open / manual-collapsed）、活动结束后 3 秒自动折叠、入口胶囊与运行数量徽标（待审批时警示色）。
+- 新增**已完成项摘要**：运行 / 失败项常显，已完成 / 已结束项折叠为摘要行，点击展开历史。
+- 恢复 0.2.0 视觉基准：标题 + 收起、快捷入口、会话上下文、审批、子智能体、待办、后台任务、底部 Canvas 粒子球 + 28 格点阵实时状态。
+- 宽度可拖拽（300–420px，双击恢复 332px，把手 ←/→ 微调），记在 `localStorage` 的 `pi.overviewSidebar.width`。
+- 渲染层直接采集并注入 DOM，不再有独立视图 iframe 与主进程数据通道；文档打开继续通过 `pi-document-preview:open` 交给独立插件。
 
 ### 0.3.0
 
-- 拆分为两个独立仓库 / 插件：本仓库只保留「任务总览」（`tasks` 视图 + 聊天区右上角浮动按钮）；文档预览迁移到 `io.github.zhanxuan01qaq.document-preview`；
-- 移除 `views/preview.*`、`views/vendor/`、`lib/office-parse.cjs`、`preview` 视图注册与 `fs.read` 权限；
-- 文档打开改为：任务总览 `ovsTasks.openPreview` → 主进程命令队列 → 渲染层事件 `pi-document-preview:open` → 文档预览插件；
-- 任务总览主进程只保留快照、命令队列、`ovsTasks.*` 与 `openTasks`；视图主题外观改用 `ovsTasks.appearance`；
-- 保留 0.3.0 拆分版任务总览全部能力：粒子球 / 点阵进度、快捷入口、审批、子智能体、待办、后台任务（展开输出 / 停止）、会话上下文镜像与点击转发。
+- 拆分文档预览为独立插件 `io.github.zhanxuan01qaq.document-preview`（仓库 pi-desktop-document-preview）；本插件移除文档预览视图、解析器与 `fs.read` 权限。
+- 「任务总览」以 WorkPanel 视图形态存在（`views/task-overview.html` + `ovsTasks.*` 主进程通道）——**已在 0.4.0 取消**，回到悬浮窗实现。
 
 ### 0.2.0
 
-- 新增文档预览视图（已于 0.3.0 迁移到独立仓库）；任务进度改为 Canvas 粒子球 + 点阵进度条。
+- 旧版内置文档预览视图（已迁移到独立插件）；任务进度改为 Canvas 粒子球 + 点阵进度条。
 
-### 0.1.4
+### 0.1.x
 
-- 把聊天框上方的任务停靠条（子智能体 / 待办 / 后台任务）合并进概览侧栏。
+- 0.1.4：把聊天框上方的任务停靠条（子智能体 / 待办 / 后台任务）合并进概览侧栏。
+- 0.1.3：把宿主「会话上下文」卡片合并进概览侧栏。
+- 0.1.2：支持拖拽调整宽度。
+- 0.1.1：补齐 `i18n.zh-CN`。
+- 0.1.0：首个版本：右侧概览侧栏。
 
-### 0.1.3
+## 许可证与致谢
 
-- 把宿主「会话上下文」卡片合并进概览侧栏。
+- 许可证：MIT（见 `LICENSE`）。
+- 视觉与粒子球观感参考 `agy-powertools` 的相关实现；文档预览能力由独立插件 `io.github.zhanxuan01qaq.document-preview` 提供。
 
-### 0.1.2
-
-- 支持拖拽调整宽度（0.3.0 起由宿主工作面板提供宽度调节）。
-
-### 0.1.1
-
-- 补齐 `i18n.zh-CN`。
-
-### 0.1.0
-
-- 首个版本：右侧概览侧栏。
+### v0.4.1
+- 底部实时状态固定，滚动列表时始终可见。
+- 会话文件变更统计横排，折叠/隐藏时停止动画和非必要 DOM 渲染。
+- 主会话单独运行触发自动展开；空闲时降低轮询频率。
