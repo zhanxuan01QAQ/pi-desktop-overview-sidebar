@@ -1,11 +1,11 @@
 # 会话概览（overview-sidebar）
 
-**0.4.10**：Git 无变更时仅显示 Git 与「无变更」，不显示仓库/插件名称、不显示重复打开按钮；有变更时保留分支和文件摘要及「另有 N 项」。无仓库/未获取状态明确显示。
+**0.4.11**：Git 摘要徽标按分组着色——未跟踪文件显示绿色 `U`（配合 Git Lens Multi-repo 0.1.3 的 `U` 状态码），冲突仍为红色 `U`；旧版 `??` 状态码保持绿色兼容。英文计数中的未跟踪项改用 `U`。
 
 PI-Desktop 会话右上角的紧凑悬浮概览，默认宽 332px，支持拖动调整宽度、双击恢复默认宽度。
 
 - 插件 ID：`io.github.zhanxuan01qaq.overview-sidebar`
-- 当前版本：0.4.10
+- 当前版本：0.4.11
 - 仓库：https://github.com/zhanxuan01QAQ/pi-desktop-overview-sidebar
 - 仅需 `renderer.extension` 权限；无网络、文件读写或模型请求。
 
@@ -23,7 +23,7 @@ PI-Desktop 会话右上角的紧凑悬浮概览，默认宽 332px，支持拖动
 ## 使用
 
 在 PI-Desktop 插件管理中选择本地安装包：
-`dist/io.github.zhanxuan01qaq.overview-sidebar-0.4.10.piplug`。
+`dist/io.github.zhanxuan01qaq.overview-sidebar-0.4.11.piplug`。
 按需要安装独立文档预览及 Git Lens。审批使用原生会话界面。
 
 ## 验证
@@ -58,5 +58,11 @@ node tests/overview-ui.cjs
 
 - 0.4.8：文件入口一律进入自建的文档阅读和文件树面板，不跳转原生文件管理器。
 
+### 0.4.11 Git Summary
+Untracked Git rows render a green `U` from Git Lens Multi-repo 0.1.3; conflict rows keep red `U`; legacy `??` codes stay green.
+
+### 0.4.10 Git Summary
+Git clean state is a compact, non-expandable header; changed status preserves branch, file summaries and the more link; unbound/unavailable states remain explicit.
+
 ### 0.4.9 Git Summary
-Optional Git Lens Multi-repo 0.1.2 supplies a compact, session-bound branch and change summary below background tasks. At most five colored file rows, auto-fold when clean, and a link to the existing Git view. Overview never runs Git itself.
+Optional Git Lens Multi-repo 0.1.3 supplies a compact, session-bound branch and change summary below background tasks. At most five colored file rows, auto-fold when clean, and a link to the existing Git view. Overview never runs Git itself.

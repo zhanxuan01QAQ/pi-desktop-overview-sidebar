@@ -204,6 +204,7 @@ const CSS = `
 .ovs-git-code[data-code="M"],.ovs-git-code[data-code="T"]{color:var(--ds-warning,color-mix(in oklab,var(--ds-text-primary,#ececec) 26%,#d29922))}
 .ovs-git-code[data-code="A"],.ovs-git-code[data-code="??"]{color:var(--ds-success,color-mix(in oklab,var(--ds-text-primary,#ececec) 26%,#3fb950))}
 .ovs-git-code[data-code="D"],.ovs-git-code[data-code="U"]{color:var(--ds-error,color-mix(in oklab,var(--ds-text-primary,#ececec) 18%,#f85149))}
+.ovs-git-code[data-group="untracked"]{color:var(--ds-success,color-mix(in oklab,var(--ds-text-primary,#ececec) 26%,#3fb950))}
 .ovs-git-code[data-code="R"],.ovs-git-code[data-code="C"]{color:var(--ds-info,color-mix(in oklab,var(--ds-text-primary,#ececec) 26%,#58a6ff))}
 
 .ovs-sec-body{padding:0 4px 6px 10px;display:flex;flex-direction:column;gap:2px}
@@ -1412,7 +1413,7 @@ function renderGitSection(){
  sec.branch.textContent=result.branch||"HEAD";sec.branch.title=sec.branch.textContent;
  const groups=[["unstaged",zh?"修改":"Modified"],["staged",zh?"已暂存":"Staged"],["untracked",zh?"未跟踪":"Untracked"],["conflicts",zh?"冲突":"Conflicts"]];
  const groupsCounts=groups.map(([k,name])=>[k,name,Math.max(0,Number(result.groups?.[k]?.count)||0)]);
- sec.count.textContent=groupsCounts.filter(x=>x[2]).map(([k,name,n])=>((zh?{unstaged:"改",staged:"暂",untracked:"新",conflicts:"冲"}:{unstaged:"M",staged:"S",untracked:"??",conflicts:"!"})[k])+n).join(" · ");
+ sec.count.textContent=groupsCounts.filter(x=>x[2]).map(([k,name,n])=>((zh?{unstaged:"改",staged:"暂",untracked:"新",conflicts:"冲"}:{unstaged:"M",staged:"S",untracked:"U",conflicts:"!"})[k])+n).join(" · ");
  sec.count.title=groupsCounts.filter(x=>x[2]).map(([,name,n])=>name+" "+n).join(" · ");
  let displayed=0;const availableGroups=groupsCounts.filter(x=>x[2]>0);
  const allocations=Object.fromEntries(availableGroups.map(([k])=>[k,1]));
@@ -1425,7 +1426,7 @@ function renderGitSection(){
    const path=String(file.path||"");if(!path)continue;
    const row=el("button","ovs-git-file");row.type="button";row.title=path;
    const code=String(file.code||"?").slice(0,2),name=path.replaceAll("\\","/").split("/").pop()||path;
-   const text=el("span","ovs-git-name",name),badge=el("span","ovs-git-code",code);badge.dataset.code=code;
+   const text=el("span","ovs-git-name",name),badge=el("span","ovs-git-code",code);badge.dataset.code=code;badge.dataset.group=k;
    row.append(text,badge);row.addEventListener("click",()=>void openGitTool());sec.list.append(row);displayed++;
   }
  }
